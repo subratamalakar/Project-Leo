@@ -1,0 +1,23 @@
+# Project Leo - Generated cache
+/cache/
+
+# Local authentication credentials
+/core/credentials/
+
+# Automatically installed runtime and dependencies
+/core/runtime/
+
+# Python bytecode and cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Local environment configuration
+.env
+.env.*
+!.env.example
+
+# Operating system generated files
+Thumbs.db
+[Dd]esktop.ini
+.DS_Store
