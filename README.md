@@ -9,7 +9,30 @@
 </p>
 
 ---
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/pip-3775A9?style=for-the-badge&logo=pypi&logoColor=white" alt="pip">
+  <img src="https://img.shields.io/badge/Pillow-8B5CF6?style=for-the-badge&logo=python&logoColor=white" alt="Pillow">
+  <img src="https://img.shields.io/badge/FFmpeg-007808?style=for-the-badge&logo=ffmpeg&logoColor=white" alt="FFmpeg">
+  <img src="https://img.shields.io/badge/FFprobe-006400?style=for-the-badge&logo=ffmpeg&logoColor=white" alt="FFprobe">
+</p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/JavaScript-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black" alt="JavaScript">
+  <img src="https://img.shields.io/badge/HTML5-E34F26?style=for-the-badge&logo=html5&logoColor=white" alt="HTML5">
+  <img src="https://img.shields.io/badge/CSS3-1572B6?style=for-the-badge&logo=css&logoColor=white" alt="CSS3">
+  <img src="https://img.shields.io/badge/PowerShell-5391FE?style=for-the-badge&logo=powershell&logoColor=white" alt="PowerShell">
+  <img src="https://img.shields.io/badge/Batch-454545?style=for-the-badge" alt="Batch">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/PDF.js-E53935?style=for-the-badge&logo=mozilla&logoColor=white" alt="PDF.js">
+  <img src="https://img.shields.io/badge/Bootstrap_Icons-7952B3?style=for-the-badge&logo=bootstrap&logoColor=white" alt="Bootstrap Icons">
+  <img src="https://img.shields.io/badge/Syne-151517?style=for-the-badge&logo=googlefonts&logoColor=white" alt="Syne">
+  <img src="https://img.shields.io/badge/DM_Mono-151517?style=for-the-badge&logo=googlefonts&logoColor=white" alt="DM Mono">
+</p>
+
+---
 ## What is Project Leo?
 
 **Project Leo** is a free, open-source local network file manager that turns your Windows PC into a personal file server.
@@ -18,11 +41,11 @@ Access, transfer, stream and manage your PC files from compatible devices throug
 
 No cloud storage, subscriptions, online accounts or additional client applications. Once the initial setup is complete, Leo works without an internet connection.
 
-## 🖼️Screenshots
+## Screenshots
 
-Take a look at Project Leo's interface, file manager, media players and other features.
+Explore Project Leo's interface, file manager, media players and other features.
 
-> [**View Screenshots on Google Drive →**](https://drive.google.com/drive/folders/18OTOKDs8Q6qOc3qAraFDr19JdRRri_PS?usp=drive_link)
+[![Screenshots](https://img.shields.io/badge/Screenshots-Google_Drive-FF9500?style=for-the-badge&logo=googledrive&logoColor=white)](https://drive.google.com/drive/folders/18OTOKDs8Q6qOc3qAraFDr19JdRRri_PS?usp=drive_link)
 
 ## Requirements
 
@@ -50,7 +73,7 @@ A compatible modern browser on Android, iOS, iPadOS, Windows, macOS, Linux or a 
 4. Create or retain your local login credentials and select a drive.
 5. Open the displayed local address or scan the QR code from your device.
 
-> **[Windows Installation Guide PDF](https://drive.google.com/file/d/1ZGAHvKArclG6W8gYzi5iYKOjV91CHkj5/view?usp=drive_link)** — Complete step-by-step setup instructions.
+[![Installation Guide](https://img.shields.io/badge/Windows_Installation_Guide-PDF-FF9500?style=for-the-badge&logo=readthedocs&logoColor=white)](https://drive.google.com/file/d/1ZGAHvKArclG6W8gYzi5iYKOjV91CHkj5/view?usp=drive_link)
 
 ## Why is it Better Than Other Methods?
 
