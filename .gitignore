@@ -7,15 +7,40 @@
 # Automatically installed runtime and dependencies
 /core/runtime/
 
+# Temporary uploads and ZIP preparation
+*.leopart
+
 # Python bytecode and cache
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+*$py.class
+
+# Python virtual environments
+.venv/
+venv/
 
 # Local environment configuration
 .env
 .env.*
 !.env.example
+
+# Development and testing cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE and editor settings
+.vscode/
+.idea/
+
+# Temporary files, logs and backups
+*.tmp
+*.log
+*.bak
+*.swp
+*.old
 
 # Operating system generated files
 Thumbs.db
