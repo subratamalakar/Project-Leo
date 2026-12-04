@@ -5,9 +5,6 @@
 <p align="center">
   <a href="https://t.me/ProjectLeoOfficial"><img src="docs/assets/telegram-channel.png" alt="Telegram Channel" height="64"></a>
   <a href="https://t.me/ProjectLeoCommunity"><img src="docs/assets/telegram-community.png" alt="Telegram Community" height="64"></a>
-</p>
-
-<p align="center">
   <a href="https://github.com/subratamalakar/Project-Leo/releases/latest"><img src="docs/assets/download.png" alt="Download Latest Release" height="64"></a>
 </p>
 
