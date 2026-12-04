@@ -18,6 +18,12 @@ Access, transfer, stream and manage your PC files from compatible devices throug
 
 No cloud storage, subscriptions, online accounts or additional client applications. Once the initial setup is complete, Leo works without an internet connection.
 
+## 🖼️Screenshots
+
+Take a look at Project Leo's interface, file manager, media players and other features.
+
+> [**View Screenshots on Google Drive →**](https://drive.google.com/drive/folders/18OTOKDs8Q6qOc3qAraFDr19JdRRri_PS?usp=drive_link)
+
 ## Requirements
 
 ### Host PC
@@ -44,7 +50,7 @@ A compatible modern browser on Android, iOS, iPadOS, Windows, macOS, Linux or a 
 4. Create or retain your local login credentials and select a drive.
 5. Open the displayed local address or scan the QR code from your device.
 
-> **[Windows Installation Guide](https://drive.google.com/file/d/1ZGAHvKArclG6W8gYzi5iYKOjV91CHkj5/view?usp=drive_link)** — Complete step-by-step setup instructions.
+> **[Windows Installation Guide PDF](https://drive.google.com/file/d/1ZGAHvKArclG6W8gYzi5iYKOjV91CHkj5/view?usp=drive_link)** — Complete step-by-step setup instructions.
 
 ## Why is it Better Than Other Methods?
 
