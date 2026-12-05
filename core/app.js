@@ -690,7 +690,7 @@ function ftime(sec) {
   return " · ETA " + Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m";
 }
 
-var TH = { io: null, queue: [], run: [], busy: { i: 0, v: 0, a: 0 }, lim: { i: 4, v: 2, a: 6 }, total: 6, gen: 0 };
+var TH = { io: null, queue: [], run: [], busy: { i: 0, v: 0, a: 0 }, lim: { i: 4, v: 2, a: 6 }, total: 5, gen: 0, hold: 0 };
 function thBusy() { return TH.busy.i + TH.busy.v + TH.busy.a; }
 function thScore(el) {
   var r = el.getBoundingClientRect(), h = window.innerHeight || 800;
@@ -711,13 +711,31 @@ function thFree(t) {
 }
 function thDone(t) { if (thFree(t)) { t.state = 3; thPump(); } }
 function thCancel(t) {
-  if (t.kind === "a" || !t.img || !thFree(t)) return;
-  try { t.img.removeAttribute("src"); } catch (e) { }
+  if (!thFree(t)) return;
+  if (t.kind === "a") { t.attempt++; clearTimeout(t.retry); }
+  if (t.img) { t.img.removeAttribute("src"); if (t.kind === "a") { t.img.remove(); t.img = null; } }
   t.state = 0; thPump();
+}
+function thHold(on) {
+  if (on) {
+    if (TH.hold) return;
+    TH.hold = 1;
+    TH.run.slice().forEach(thCancel);
+    return;
+  }
+  if (!TH.hold) return;
+  TH.hold = 0;
+  [].forEach.call(document.querySelectorAll(".thumb[data-w]"), function (el) {
+    var t = el._th;
+    if (!t || t.gen !== TH.gen || t.state !== 0) return;
+    if (TH.io) { TH.io.unobserve(el); TH.io.observe(el); }
+    else { t.state = 1; TH.queue.push(t); }
+  });
+  thPump();
 }
 function thPump() {
   for (;;) {
-    if (thBusy() >= TH.total) return;
+    if (TH.hold || thBusy() >= TH.total) return;
     var best = -1, bs = 1e12, i, t, s;
     for (i = 0; i < TH.queue.length; i++) {
       t = TH.queue[i];
@@ -727,10 +745,10 @@ function thPump() {
       if (s < bs) { bs = s; best = i; }
     }
     if (best < 0) return;
-    t = TH.queue.splice(best, 1)[0];
-    t.state = 2; TH.busy[t.kind]++; TH.run.push(t);
-    if (t.kind === "a") t.start(function () { thDone(t); });
-    else t.img.setAttribute("src", t.img.getAttribute("data-src"));
+    const task = TH.queue.splice(best, 1)[0];
+    task.state = 2; TH.busy[task.kind]++; TH.run.push(task);
+    if (task.kind === "a") task.start(function () { thDone(task); });
+    else task.img.setAttribute("src", task.img.getAttribute("data-src"));
   }
 }
 function thSeen(el, near) {
@@ -755,7 +773,7 @@ function thWatch(grid) {
     var im = tile.querySelector("img[data-src]"), t = null;
     if (im) t = { el: tile, img: im, kind: im.getAttribute("data-k") === "v" ? "v" : "i", state: 0, gen: TH.gen };
     else if (tile.classList.contains("aud")) {
-      t = { el: tile, kind: "a", state: 0, gen: TH.gen, start: function (done) { audTile(tile, done); } };
+      t = { el: tile, kind: "a", state: 0, gen: TH.gen, attempt: 0, start: function (done) { audTile(this, done); } };
     }
     tile.setAttribute("data-w", "1");
     if (!t) return;
@@ -843,27 +861,36 @@ function renderMore(first) {
 }
 
 function audWatch(grid) { thWatch(grid); }
-function audTile(thumb, done) {
-  var item = thumb.closest(".item"); if (!item) { if (done) done(); return; }
+function audTile(task, done) {
+  var thumb = task.el, attempt = ++task.attempt;
+  var item = thumb.closest(".item"), host = thumb.querySelector(".thumb-in");
+  if (!item || !host) { done(); return; }
   var path = item.getAttribute("data-path");
+  function current() {
+    return task.gen === TH.gen && task.attempt === attempt && task.state === 2;
+  }
+  function cover(tries) {
+    if (!current()) return;
+    if (!thumb.isConnected) { done(); return; }
+    var im = task.img = new Image();
+    im.className = "cov"; im.decoding = "async";
+    im.onload = function () { if (current()) { im.classList.add("ok"); done(); } };
+    im.onerror = function () {
+      if (!current()) return;
+      im.remove(); task.img = null;
+      if (tries < 3) task.retry = setTimeout(function () { cover(tries + 1); }, 1200 * (tries + 1));
+      else done();
+    };
+    host.appendChild(im);
+    im.src = api("/api/cover?w=240&path=" + encodeURIComponent(path) + fvq(path) + (tries ? "&r=" + tries : ""));
+  }
   apFetchMeta(path).then(function (m) {
-    if (!thumb.isConnected || !m) { if (done) done(); return; }
-    if (m.unsupported) { item.classList.add("unsup"); if (done) done(); return; }
-    if (m.cover || m.probeCover) audCover(thumb, path, 0, done);
-    else if (done) done();
+    if (!current()) return;
+    if (!thumb.isConnected || !m) { done(); return; }
+    if (m.unsupported) { item.classList.add("unsup"); done(); }
+    else if (m.cover || m.probeCover) cover(0);
+    else done();
   });
-}
-function audCover(thumb, path, tries, done) {
-  var host = thumb.querySelector(".thumb-in"); if (!host) { if (done) done(); return; }
-  var im = new Image(), fin = function () { if (done) { var d = done; done = null; d(); } };
-  im.className = "cov"; im.decoding = "async";
-  im.onload = function () { im.classList.add("ok"); fin(); };
-  im.onerror = function () {
-    im.remove(); fin();
-    if (tries < 3 && thumb.isConnected) setTimeout(function () { if (thumb.isConnected) audCover(thumb, path, tries + 1); }, 1200 * (tries + 1));
-  };
-  host.appendChild(im);
-  im.src = api("/api/cover?w=240&path=" + encodeURIComponent(path) + fvq(path) + (tries ? "&r=" + tries : ""));
 }
 
 function audPopup(m) {
@@ -3012,7 +3039,7 @@ init();
     if (e.pointerType === "mouse") return;
     var el = e.target.closest && e.target.closest(SEL);
     clearTimeout(tm); clear();
-    if (!el) return;
+    if (!el || el.matches(".pv-bar button")) return;
     cur = el; el.classList.add("tap");
   }, true);
   function release(e) {

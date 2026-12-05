@@ -45,16 +45,19 @@ function vwErr(el, title, msg) {
   gid("viewer").classList.remove("idle");
 }
 function vwSizeClasses(root, cb) {
-  var lastW = -1;
+  var lastW = -1, maxH = 0, coarse = !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
   function f() {
     var w = root.clientWidth, h = root.clientHeight;
+    if (w !== lastW) maxH = 0;
+    if (h > maxH) maxH = h;
+    var eh = coarse ? maxH : h;
     root.classList.toggle("sm", w < 600);
     root.classList.toggle("xs", w < 400);
     root.classList.toggle("xxs", w < 340);
     var ae = document.activeElement, typing = lastW === w && ae && ae.tagName === "INPUT" && root.contains(ae) && (ae.type === "search" || ae.type === "text");
     if (!typing) {
-      root.classList.toggle("short", h < 430);
-      root.classList.toggle("wide", w >= 820 && h >= 440);
+      root.classList.toggle("short", eh < 430);
+      root.classList.toggle("wide", w >= 820 && eh >= 440);
     }
     lastW = w;
     if (cb) cb(w, h);
@@ -173,6 +176,7 @@ function openViewer(nm, dir, popRestoredTrack) {
   var viewer = gid("viewer"), body = gid("vbody");
   var wasOpen = viewer.classList.contains("show");
   if (!wasOpen) _vwY = window.pageYOffset || 0;
+  if (typeof thHold === "function") thHold(true);
   var mine = ++_vsw;
   var animate = !!(wasOpen && body.firstChild && body.animate);
   if (!animate) { body.style.opacity = ""; body.style.willChange = ""; }
@@ -274,6 +278,7 @@ function closeViewer(fromPop) {
   if (vwFsEl()) { try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) { } }
   try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { }
   viewer.classList.remove("show");
+  if (typeof thHold === "function") thHold(false);
   gid("vbody").style.opacity = ""; gid("vbody").style.willChange = "";
   tcSync();
   document.body.style.overflow = "";
@@ -283,7 +288,7 @@ function closeViewer(fromPop) {
   if (wasOpen && fromPop !== true && history.state && history.state.viewer) { _viewerPop = true; history.back(); }
 }
 document.addEventListener("keydown", function (e) {
-  if (e.key === "Escape" && gid("viewer").classList.contains("show") && !vwFsEl()) closeViewer();
+  if (e.key === "Escape" && gid("viewer").classList.contains("show") && !vwFsEl() && !_propHist) closeViewer();
 });
 
 var LP_SUB_DEF = { size: 100, color: "#ffffff", bg: "dim", bgc: "#000000", edge: "shadow", font: "syne", pos: 6, delay: 0 };
@@ -2452,9 +2457,12 @@ function pvOpen(nm, body) {
     '<span class="fbar-sep"></span>' +
     '<button class="lp-b" data-a="fit" title="Fit / actual size (0 / 1)"><i class="bi bi-arrows-angle-expand"></i></button>' +
     '<button class="lp-b" data-a="rot" title="Rotate (R)"><i class="bi bi-arrow-clockwise"></i></button>' +
+    '<button class="lp-b" data-a="props" title="Properties (I)"><i class="bi bi-info-circle"></i></button>' +
     '<button class="lp-b" data-a="fs" title="Fullscreen (F)"><i class="bi bi-fullscreen"></i></button>' +
     '</div>';
   body.appendChild(root);
+  var props = gid("propov"), propsHome = props.parentNode, propsNext = props.nextSibling;
+  viewer.appendChild(props);
 
   function q(s) { return root.querySelector(s); }
   var stage = q(".pv-stage"), img = q(".pv-img"), spin = q(".lp-spin"), err = q(".lp-err");
@@ -2465,7 +2473,7 @@ function pvOpen(nm, body) {
   if (list.indexOf(nm) < 0) list.unshift(nm);
   var idx = Math.max(0, list.indexOf(nm));
   var st = { s: 1, tx: 0, ty: 0, rot: 0, nw: 0, nh: 0, fit: 1, dragX: 0, k: 1, preview: false };
-  var ctrl = null, blobUrl = "", fullTimer = 0, fullBusy = false, prevW = 1600, spinT = 0, outAnim = null, goDir = 0, outUntil = 0, pld = lpLoader(spin);
+  var ctrl = null, blobUrl = "", prevW = 1600, spinT = 0, outAnim = null, goDir = 0, outUntil = 0, pld = lpLoader(spin);
   var cw = 0, ch = 0, loadSeq = 0, tapT = 0, lastTap = 0, lastTapPos = { x: 0, y: 0 };
 
   function measure() { cw = stage.clientWidth; ch = stage.clientHeight; }
@@ -2491,7 +2499,6 @@ function pvOpen(nm, body) {
     img.style.transform = "translate(" + (st.tx + st.dragX) + "px," + st.ty + "px) rotate(" + st.rot + "deg) scale(" + (st.s / st.k) + ")";
     var pct = Math.round(st.s * 100);
     if (pct !== lastPct) { lastPct = pct; zoomLbl.textContent = pct + "%"; }
-    if (st.preview) maybeFull();
   }
   function apply(anim) {
     applyAnim = anim;
@@ -2535,16 +2542,16 @@ function pvOpen(nm, body) {
       } catch (e) { }
     }
     var mySeq = loadSeq;
-    prefetchFull();
     var nbGo = function () {
       if (destroyed || mySeq !== loadSeq || nbGo.d) return;
       nbGo.d = 1;
       [idx - 1, idx + 1].forEach(function (j) {
-        if (j >= 0 && j < list.length && canPreview(list[j])) apiFetch(previewUrl(cur ? cur + "/" + list[j] : list[j]), { headers: leoAnalyzer.previewHeaders() }).then(function (r) { return r.blob(); }).catch(function () { });
+        if (j >= 0 && j < list.length && canPreview(list[j])) apiFetch(previewUrl(cur ? cur + "/" + list[j] : list[j]), { headers: leoAnalyzer.previewHeaders(), priority: "low", signal: ctrl ? ctrl.signal : undefined }).then(function (r) { return r.blob(); }).catch(function () { });
       });
     };
     nbFn = nbGo;
-    setTimeout(nbGo, st.preview ? 8000 : 350);
+    if (st.preview) startFull();
+    else setTimeout(nbGo, 350);
   }
   var fullJob = null, nbFn = null, hdEl = q(".pv-hd");
   function hdShow(on, pct) {
@@ -2554,42 +2561,64 @@ function pvOpen(nm, body) {
   }
   function dropFullPre() {
     var j = fullJob; fullJob = null; hdShow(false);
-    if (j) { j.dead = true; try { if (j.ctl) j.ctl.abort(); } catch (e) { } if (j.url && j.url !== img.getAttribute("src")) { try { URL.revokeObjectURL(j.url); } catch (e) { } } }
+    if (j) {
+      j.dead = true;
+      try { if (j.ctl) j.ctl.abort(); } catch (e) { }
+      var cur_ = img.getAttribute("src");
+      if (j.url && j.url !== cur_) { try { URL.revokeObjectURL(j.url); } catch (e) { } }
+    }
+  }
+  function applyNow() {
+    if (applyRaf) { cancelAnimationFrame(applyRaf); applyRaf = 0; }
+    applyAnim = false;
+    flushApply();
   }
   function swapFull(job) {
     if (job.swapped || job.dead || destroyed || job.seq !== loadSeq || !job.url) return;
     job.swapped = true;
     var im = new Image(), go_ = function () {
       if (job.dead || destroyed || job.seq !== loadSeq) return;
-      img.onload = null; img.src = job.url;
+      var preview = blobUrl; blobUrl = job.url; job.url = "";
+      img.onload = null; img.onerror = null; img.src = blobUrl;
       st.preview = false; hdShow(false);
+      sizeImg(st.nw, st.nh, 1);
+      calcFit();
+      applyNow();
+      if (preview) URL.revokeObjectURL(preview);
+      if (nbFn) nbFn();
+    };
+    im.onload = go_;
+    im.onerror = function () {
+      if (job.dead || fullJob !== job) return;
+      URL.revokeObjectURL(job.url); job.url = "";
+      hdShow(false);
     };
     im.src = job.url;
-    if (im.decode) im.decode().then(go_, go_); else im.onload = go_;
   }
-  function startFull(urgent) {
+  function startFull() {
     if (fullJob || !st.preview || destroyed) return fullJob;
-    var job = fullJob = { seq: loadSeq, ctl: window.AbortController ? new AbortController() : null, pct: 0, url: "", done: false, wanted: false };
-    var opts = job.ctl ? { signal: job.ctl.signal } : {};
-    if (!urgent) opts.priority = "low";
-    apiFetch(directUrl(vPath), opts).then(function (r) {
-      if (!r.ok) throw new Error("full");
-      return lpReadBlob(r, function (p) { job.pct = p; if (job.wanted && !job.dead) hdShow(true, p); });
-    }).then(function (b) {
-      if (job.dead || fullJob !== job) return;
-      job.url = URL.createObjectURL(b); job.done = true;
-      swapFull(job);
-      if (nbFn) nbFn();
-    }).catch(function () { if (fullJob === job) { fullJob = null; hdShow(false); } if (nbFn) nbFn(); });
+    var job = fullJob = { seq: loadSeq, ctl: ctrl, url: "", tries: 0 };
+    var path = vPath, lastPct = -1;
+    function progress(pct) {
+      if (!job.dead && pct !== lastPct) { lastPct = pct; hdShow(true, pct); }
+    }
+    function run() {
+      if (job.dead || destroyed || job.seq !== loadSeq) return;
+      progress(0);
+      apiFetch(directUrl(path), { priority: "high", signal: ctrl ? ctrl.signal : undefined })
+        .then(function (r) { if (!r.ok) throw new Error("full"); return lpReadBlob(r, progress); })
+        .then(function (blob) {
+          if (job.dead || fullJob !== job) return;
+          job.url = URL.createObjectURL(blob);
+          swapFull(job);
+        }).catch(function (e) {
+          if (job.dead || fullJob !== job || (e && e.name === "AbortError")) return;
+          if (++job.tries <= 3) { setTimeout(run, 1200 * job.tries); return; }
+          fullJob = null; hdShow(false);
+        });
+    }
+    run();
     return job;
-  }
-  function prefetchFull() { if (st.preview) startFull(true); }
-  function maybeFull(force) {
-    if (!st.preview) return;
-    if (!force && st.s * (window.devicePixelRatio || 1) <= st.k * 0.55) return;
-    var job = startFull(true); if (!job) return;
-    job.wanted = true;
-    if (job.done) swapFull(job); else hdShow(true, job.pct);
   }
   function swapTo(u, my, cb, bad) {
     function put() {
@@ -2614,7 +2643,7 @@ function pvOpen(nm, body) {
     labels();
     var my = ++loadSeq;
     if (ctrl) { try { ctrl.abort(); } catch (e) { } ctrl = null; }
-    clearTimeout(fullTimer); fullBusy = false; dropFullPre(); revoke();
+    dropFullPre(); revoke();
     clearTimeout(spinT); spin.classList.remove("show"); pld.stop(); pld.start();
     spinT = setTimeout(function () { if (!destroyed && my === loadSeq) spin.classList.add("show"); }, 200);
     err.classList.remove("show");
@@ -2644,7 +2673,7 @@ function pvOpen(nm, body) {
     }
     function viaDirect(plain) {
       if (plain || !window.fetch) { showBlobLike(directUrl(vPath), false); return; }
-      apiFetch(directUrl(vPath), ctrl ? { signal: ctrl.signal } : {})
+      apiFetch(directUrl(vPath), { priority: "high", signal: ctrl ? ctrl.signal : undefined })
         .then(function (r) { if (!r.ok) throw new Error("load"); return lpReadBlob(r, setPct); })
         .then(function (b) {
           if (my !== loadSeq || destroyed) return;
@@ -2656,7 +2685,7 @@ function pvOpen(nm, body) {
     measure();
     var want = Math.max(cw, ch) * Math.min(window.devicePixelRatio || 1, 2);
     prevW = Math.max(1024, Math.min(2048, Math.ceil(want / 256) * 256));
-    apiFetch(previewUrl(vPath), ctrl ? { signal: ctrl.signal } : {})
+    apiFetch(previewUrl(vPath), { priority: "high", signal: ctrl ? ctrl.signal : undefined })
       .then(function (r) {
         if (!r.ok) throw new Error("no preview");
         var ow = parseInt(r.headers.get("X-Orig-Width"), 10), oh = parseInt(r.headers.get("X-Orig-Height"), 10);
@@ -2668,7 +2697,7 @@ function pvOpen(nm, body) {
         swapTo(blobUrl, my, function () {
           var nw = img.naturalWidth, nh = img.naturalHeight;
           var ow = o.ow > 0 ? o.ow : nw, oh = o.oh > 0 ? o.oh : nh;
-          st.preview = ow > nw * 1.05;
+          st.preview = ow > nw || oh > nh;
           sizeImg(ow, oh, st.preview ? nw / ow : 1);
           ready();
         }, function () { viaDirect(true); });
@@ -2783,6 +2812,7 @@ function pvOpen(nm, body) {
     else if (a === "out") zoomAt(st.s / 1.35, 0, 0, true);
     else if (a === "fit") actualOrFit();
     else if (a === "rot") rotate();
+    else if (a === "props") showProps([vPath]);
     else if (a === "fs") vwToggleFs();
     b.blur();
   });
@@ -2791,7 +2821,7 @@ function pvOpen(nm, body) {
     setTimeout(onResize, 60);
   });
   on(document, "keydown", function (e) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (_propHist || e.ctrlKey || e.metaKey || e.altKey) return;
     var k = e.key, h = true;
     if (k === "ArrowLeft") go(-1);
     else if (k === "ArrowRight") go(1);
@@ -2801,6 +2831,7 @@ function pvOpen(nm, body) {
     else if (k === "1") actualOrFit();
     else if (k === "r" || k === "R") rotate();
     else if (k === "f" || k === "F") vwToggleFs();
+    else if (k === "i" || k === "I") showProps([vPath]);
     else if (k === "Home") go(-idx);
     else if (k === "End") go(list.length - 1 - idx);
     else h = false;
@@ -2833,8 +2864,9 @@ function pvOpen(nm, body) {
   };
 
   return function destroy() {
+    propsHome.insertBefore(props, propsNext);
     destroyed = true; loadSeq++; pld.stop();
-    clearTimeout(tapT); clearTimeout(fullTimer);
+    clearTimeout(tapT);
     if (applyRaf) cancelAnimationFrame(applyRaf);
     if (ctrl) { try { ctrl.abort(); } catch (e) { } }
     vwOff(listeners); offSize();
@@ -3730,8 +3762,9 @@ function apOpen(nm, body) {
     artEl.style.transition = "box-shadow .55s"; artEl.style.transform = "none"; clearTimeout(artHoldT);
     artHoldT = setTimeout(function () { artEl.style.removeProperty("transition"); artEl.style.removeProperty("transform"); }, 1500);
     main.classList.remove("swap"); void main.offsetWidth; main.classList.add("swap");
+    clearTimeout(swapT); swapT = setTimeout(function () { main.classList.remove("swap"); }, 1100);
   }
-  var artHoldT = 0;
+  var artHoldT = 0, swapT = 0;
   var infoBox = titleEl.parentNode, infoAnim = null;
   function paintInfo(m, fallback) {
     var t = (m && m.title) || fallback;
@@ -4589,27 +4622,57 @@ function apOpen(nm, body) {
 
 (function () {
   var SEL = "#viewer button, #viewer .ap-row, #viewer .lp-it, #viewer a, #viewer .lp-seek";
+  var held = [];
+  document.addEventListener("pointerover", function (e) {
+    if (e.pointerType !== "mouse" || !e.target.closest) return;
+    var button = e.target.closest(".pv-bar button[data-touch]");
+    if (button) button.removeAttribute("data-touch");
+  }, true);
+  function sweep(except) {
+    [].forEach.call(document.querySelectorAll("#viewer .is-pressed"), function (n) {
+      if (n !== except && held.indexOf(n) < 0) n.classList.remove("is-pressed");
+    });
+  }
   document.addEventListener("pointerdown", function (e) {
     var v = document.getElementById("viewer");
     if (!v || !v.classList.contains("show") || !e.target.closest) return;
     var t = e.target.closest(SEL);
+    var photoButton = t && t.matches(".pv-bar button");
+    if (photoButton) {
+      t.toggleAttribute("data-touch", e.pointerType !== "mouse");
+    }
+    sweep(t);
     if (!t || t.disabled || (t.getAttribute && t.getAttribute("aria-disabled") === "true")) return;
-    var t0 = Date.now(), done = false, cap = 0;
+    var t0 = Date.now(), done = false, cap = 0, bar = !!t.closest(".fbar");
+    held.push(t);
     t.classList.add("is-pressed");
     var evs = ["pointerup", "pointercancel", "touchend", "touchcancel", "mouseup", "dragend", "contextmenu"];
-    function end() {
+    function drop() {
+      var i = held.indexOf(t); if (i >= 0) held.splice(i, 1);
+      t.classList.remove("is-pressed");
+      if (bar || t.classList.contains("lp-play")) { try { t.blur(); } catch (x) { } }
+      void t.offsetWidth;
+    }
+    function end(event) {
+      if (photoButton && event && event.pointerId != null && event.pointerId !== e.pointerId) return;
       if (done) return; done = true;
       clearTimeout(cap);
       evs.forEach(function (n) { document.removeEventListener(n, end, true); });
       window.removeEventListener("blur", end);
+      if (photoButton) {
+        t.removeEventListener("lostpointercapture", end);
+        drop();
+        return;
+      }
       setTimeout(function () {
-        t.classList.remove("is-pressed");
-        if (t.classList.contains("lp-play")) { try { t.blur(); } catch (e) { } }
+        drop();
+        if (bar) setTimeout(function () { if (held.indexOf(t) < 0) drop(); }, 320);
       }, Math.max(0, 140 - (Date.now() - t0)));
     }
     evs.forEach(function (n) { document.addEventListener(n, end, true); });
     window.addEventListener("blur", end);
-    cap = setTimeout(end, 4000);
+    if (photoButton) t.addEventListener("lostpointercapture", end);
+    cap = setTimeout(end, bar ? 1500 : 4000);
   }, true);
 })();
 (function () {

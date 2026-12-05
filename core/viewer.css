@@ -3509,3 +3509,42 @@ body.ap-open .ov-bg {
 #viewer .ap-ctl .lp-play.ld i.sw { transition: none }
 #viewer .ap-ctl .lp-play::after { transition: opacity .25s ease }
 @keyframes apBreath { 0%, 100% { transform: translateZ(0) scale(1) } 50% { transform: translateZ(0) scale(.95) } }
+
+@media (hover: none), (pointer: coarse) {
+  #viewer .fbar .lp-b:active:not(.is-pressed):not(.on) {
+    transform: none;
+    color: rgba(255, 255, 255, .88);
+    background-color: transparent
+  }
+}
+
+.pv.xxs .fbar .lp-b {
+  min-width: 30px;
+  padding: 0 3px
+}
+
+.pv.xxs .fbar .pv-count,
+.pv.xxs .fbar .pv-zoom {
+  min-width: 38px
+}
+
+#viewer .fbar .lp-b {
+  transition: color .15s, background-color .15s;
+  -webkit-tap-highlight-color: transparent
+}
+
+@media (hover: none), (pointer: coarse) {
+  #viewer .fbar .lp-b:hover:not(.is-pressed):not(.on),
+  #viewer .fbar .lp-b:focus:not(.is-pressed):not(.on) {
+    transform: none;
+    color: rgba(255, 255, 255, .88);
+    background-color: transparent
+  }
+}
+
+/* Touch can leave :hover or :active matched after a tap on hybrid devices. */
+#viewer .pv-bar button[data-touch]:not(.is-pressed):not(.on) {
+  background-color: transparent;
+  color: rgba(255, 255, 255, .88);
+  transform: none
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import os, stat, json, mimetypes, socket, shutil, time, zipfile, io, threading
+import os, stat, json, mimetypes, socket, select, shutil, time, zipfile, io, threading
 from collections import OrderedDict
 from typing import NamedTuple
 import hashlib, secrets, sys, queue, tempfile, subprocess, importlib
@@ -2577,6 +2577,56 @@ _BUSY = {}
 _BUSY_LOCK = threading.Lock()
 _BUSY_ROUTES = {"/api/preview", "/api/thumb", "/api/vtracks", "/api/vsub", "/api/vsubprep", "/api/vastream",
                 "/api/vdiag", "/api/streamlink", "/api/view", "/api/download", "/api/audiometa", "/api/cover"}
+_FG_COND = threading.Condition()
+_FG_ACTIVE = 0
+_FG_EXTS = frozenset((".jpg", ".jpeg", ".jfif", ".png", ".gif", ".webp", ".bmp", ".svg", ".avif", ".ico", ".pdf"))
+_BG_WAIT = 45.0
+_FG_GRACE = 1.5
+_FG_UNTIL = 0.0
+
+
+def _fg_enter():
+    global _FG_ACTIVE
+    with _FG_COND:
+        _FG_ACTIVE += 1
+
+
+def _fg_leave():
+    global _FG_ACTIVE, _FG_UNTIL
+    with _FG_COND:
+        _FG_ACTIVE = max(0, _FG_ACTIVE - 1)
+        _FG_UNTIL = time.monotonic() + _FG_GRACE
+        _FG_COND.notify_all()
+
+
+def _fg_busy():
+    return _FG_ACTIVE > 0 or time.monotonic() < _FG_UNTIL
+
+
+def _peer_gone(conn):
+    try:
+        if not select.select([conn], [], [], 0)[0]:
+            return False
+        return conn.recv(1, socket.MSG_PEEK) == b""
+    except ValueError:
+        return False
+    except OSError:
+        return True
+
+
+def _bg_wait(conn=None):
+    end = time.monotonic() + _BG_WAIT
+    with _FG_COND:
+        while _fg_busy():
+            left = end - time.monotonic()
+            if left <= 0:
+                return True
+            _FG_COND.wait(min(0.25, left))
+            if conn is not None and _peer_gone(conn):
+                return False
+    return True
+
+
 _DL = "\0leo-download"
 _STREAM = "\0leo-stream"
 _STREAM_IDLE = 1800.0
@@ -4535,14 +4585,47 @@ def _zip_cleanup_leftovers():
     except OSError:
         pass
 
-_HEAVY = threading.BoundedSemaphore(3)
+class _ImageWorkers:
+    def __init__(self, slots):
+        self.available = slots
+        self.waiting_views = 0
+        self.condition = threading.Condition()
+
+    def acquire(self, blocking=True, *, foreground=False):
+        with self.condition:
+            if foreground:
+                self.waiting_views += 1
+            try:
+                while not self.available or (self.waiting_views and not foreground):
+                    if not blocking:
+                        return False
+                    self.condition.wait()
+                self.available -= 1
+                return True
+            finally:
+                if foreground:
+                    self.waiting_views -= 1
+
+    def release(self):
+        with self.condition:
+            self.available += 1
+            self.condition.notify_all()
+
+    def __enter__(self):
+        self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+_HEAVY = _ImageWorkers(3)
 
 
 def _source_key(full, st):
     return repr((full, _file_identity(st)))
 
 
-def grid_thumb(full, size=300):
+def grid_thumb(full, size=300, *, conn=None):
     from PIL import Image
     st = os.stat(full)
     key = f"{_source_key(full, st)}|{size}"
@@ -4552,6 +4635,8 @@ def grid_thumb(full, size=300):
     if data:
         return data
     with _HEAVY:
+        if conn is not None and _peer_gone(conn):
+            return None
         data = cache_read("thumb", key, sources)
         if data:
             return data
@@ -6527,7 +6612,7 @@ def image_preview(full, w, *, speculative=False):
     if data:
         return ("jpeg", data, ow, oh)
     is_jpeg = (im.format or "").upper() == "JPEG"
-    if not _HEAVY.acquire(blocking=not speculative):
+    if not _HEAVY.acquire(blocking=not speculative, foreground=not speculative):
         im.close()
         return ("defer",)
     try:
@@ -7009,6 +7094,9 @@ def _read_host_load():
 
 def _optional_preview_reason(link):
     global _HOST_SAMPLE
+    with _FG_COND:
+        if _FG_ACTIVE:
+            return "foreground-active"
     if link != "ready":
         return link if link in ("active-transfer", "save-data", "unstable", "slow") else "link-unknown"
     if _MEDIA.closed or not _MEDIA.complete or _MEDIA.slab in (None, 0):
@@ -7670,15 +7758,25 @@ class LeoHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         key = None
+        fg = bg = False
         try:
             _pr = urlparse(self.path); _pp = unquote(_pr.path)
             if _pp.startswith("/s/"):
                 _ent = _STREAM_TOK.get(_pp.split("/", 3)[2] if _pp.count("/") >= 2 else "")
                 if _ent: key = _busy_key(_ent[0])
             elif _pp in _BUSY_ROUTES:
-                _full = safe_path(parse_qs(_pr.query).get("path", [""])[0],
-                                  _context_for(self.headers.get("X-Leo-Drive") or parse_qs(_pr.query).get("drive", [""])[0]))
+                _q = parse_qs(_pr.query)
+                _full = safe_path(_q.get("path", [""])[0],
+                                  _context_for(self.headers.get("X-Leo-Drive") or _q.get("drive", [""])[0]))
                 if _full: key = _busy_key(_full)
+                if _pp == "/api/view":
+                    fg = os.path.splitext(_full or "")[1].lower() in _FG_EXTS
+                elif _pp == "/api/preview":
+                    fg = self.headers.get("X-Leo-Preview-Intent") != "neighbor"
+                elif _pp == "/api/thumb":
+                    bg = True
+                elif _pp == "/api/cover":
+                    bg = _q.get("w", ["0"])[0].isdigit() and 0 < int(_q["w"][0]) <= 300
         except Exception:
             key = None
         owner = self.client_address[0] if self.client_address else None
@@ -7687,10 +7785,15 @@ class LeoHandler(BaseHTTPRequestHandler):
         elif key and _pp.startswith("/s/"):
             owner = _STREAM
             self._rq_prog = time.monotonic()
+        if bg and not _bg_wait(self.connection):
+            self.close_connection = True
+            return
         if key: _busy_add(key, 1, owner, self)
+        if fg: _fg_enter()
         try:
             self._do_GET()
         finally:
+            if fg: _fg_leave()
             if key: _busy_add(key, -1, owner, self)
 
     def _pin(self, parsed):
@@ -7981,7 +8084,9 @@ class LeoHandler(BaseHTTPRequestHandler):
             if ext not in ["jpg","jpeg","png","gif","webp","bmp"]:
                 self.send_json({"error": "Not an image"}, 400); return
             try:
-                body = grid_thumb(full)
+                body = grid_thumb(full, conn=self.connection)
+                if body is None:
+                    self.close_connection = True; return
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(body)))
