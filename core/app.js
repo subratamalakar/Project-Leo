@@ -2069,15 +2069,15 @@ function xfPaintJob(j, now) {
   if (r.rs._on !== rs) { r.rs._on = rs; r.rs.classList.toggle("on", rs); var t = rs ? "Resume" : "Pause"; r.rs.title = t; r.rs.setAttribute("aria-label", t); }
   if (r.rs._vis !== vis) { r.rs._vis = vis; r.rs.classList.toggle("off", !vis); }
   if (j.meter) {
-    var s = j.samples;
+    var s = j.samples, speedBytes = j.kind === "up" ? j.sentBytes : j.bytes;
     if (!s.length) { j.runAt = now; j.runB0 = j.bytes; j.eta = NaN; j.etaAt = now; j.l = []; }
-    s.push([now, j.bytes]);
+    s.push([now, speedBytes]);
     j.l.push([now, j.bytes]);
     var wnd = j.kind === "up" ? 12000 : 6000;
     while (s.length > 2 && now - s[0][0] > wnd) s.shift();
     while (j.l.length > 2 && now - j.l[0][0] > 15000) j.l.shift();
     var dt = (now - s[0][0]) / 1000;
-    var win = dt > 0.4 ? Math.max(0, (j.bytes - s[0][1]) / dt) : j.sp;
+    var win = dt > 0.4 ? Math.max(0, (speedBytes - s[0][1]) / dt) : j.sp;
     j.sp = j.sp ? j.sp * 0.6 + win * 0.4 : win;
     if (j.bytes !== j.lastBytes) { j.lastBytes = j.bytes; j.lastMove = now; }
     var ld = (now - j.l[0][0]) / 1000, lw = ld > 1 ? (j.bytes - j.l[0][1]) / ld : j.sp;
@@ -2181,7 +2181,7 @@ function startUpload(list, dir) {
   }
 
   var j = {
-    kind: "up", dir: dir, drive: drivePin, list: list, idx: 0, ok: 0, fail: 0, paths: [], tops: {}, total: 0, prev: 0, bytes: 0,
+    kind: "up", dir: dir, drive: drivePin, list: list, idx: 0, ok: 0, fail: 0, paths: [], tops: {}, total: 0, prev: 0, bytes: 0, sentBytes: 0,
     xhr: null, cancelled: false, lost: false, started: false, state: "queued", lastProg: Date.now(), nm: "",
     meter: true, plain: "Queued \u00b7 starts automatically", meterOn: false, pct: 0,
     where: xfPlace(dir), msg: "Queued · " + cnt(list.length, "file")
@@ -2490,6 +2490,7 @@ function uploadOne(j) {
   function send(tk) {
     if (!alive() || j.paused) { upTurnDone(tk); return; }
     var end = Math.min(size, acked + upPartSize()), xhr = new XMLHttpRequest(), dog = 0, t0 = Date.now();
+    var sentBefore = j.sentBytes;
     j.xhr = xhr; j.chunking = true;
     xhr.addEventListener("loadend", function () { clearInterval(dog); upTurnDone(tk); });
     dog = setInterval(function () {
@@ -2503,6 +2504,7 @@ function uploadOne(j) {
 
     xhr.upload.addEventListener("progress", function (e) {
       if (j.xhr !== xhr) return;
+      j.sentBytes = sentBefore + e.loaded;
       j.cur = acked + e.loaded;
       var b = j.prev + j.cur;
       if (b > j.bytes) j.bytes = b;
@@ -2517,6 +2519,7 @@ function uploadOne(j) {
         if (!d || !d.success) { finish(false, (d && d.error) || "unreadable server reply"); return; }
         tries = 0; hard = 0; j.xhr = null; lastGood = Date.now(); j.pauseToast = false;
         var dtp = (Date.now() - t0) / 1000;
+        j.sentBytes = sentBefore + (end - acked);
         if (dtp > 0.05 && end > acked) { var v = (end - acked) / dtp; _upLink = _upLink ? _upLink * 0.6 + v * 0.4 : v; }
         acked = typeof d.received === "number" ? d.received : end;
         j.cur = acked; j.bytes = Math.max(j.bytes, j.prev + acked); j.lastProg = Date.now(); j.stalls = 0;

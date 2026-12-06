@@ -1144,6 +1144,19 @@ class _UploadNoSpace(OSError):
     pass
 
 
+def _write_upload_body(reader, destination, length, state):
+    block = memoryview(bytearray(min(262144, length)))
+    remaining = length
+    while remaining and not state["cancel"] and not state.get("abort"):
+        target = block if remaining >= len(block) else block[:remaining]
+        count = reader.readinto(target)
+        if not count:
+            break
+        destination.write(target if count == len(target) else target[:count])
+        remaining -= count
+    return remaining
+
+
 def _up_drop_conn(st):
     conn = st.get("conn")
     if conn is not None:
@@ -6185,18 +6198,11 @@ def _as_control(token, qs):
 
 
 def _as_blocks(pipe, first=16384, size=65536):
-    want = first
-    while True:
-        buf = bytearray()
-        while len(buf) < want:
-            block = pipe.read(want - len(buf))
-            if not block:
-                break
-            buf += block
-        if not buf:
-            return
-        yield bytes(buf), 0
-        want = size
+    with io.BufferedReader(pipe) as reader:
+        want = first
+        while block := reader.read(want):
+            yield block, 0
+            want = size
 
 
 def _as_pages(pipe):
@@ -7716,7 +7722,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                     entry["wake"].wait(min(ahead, 1))
                     entry["wake"].clear()
                 writing[0] = time.monotonic()
-                self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                self.wfile.write(b"".join((f"{len(chunk):x}\r\n".encode(), chunk, b"\r\n")))
                 writing[0] = 0.0
                 last_progress = time.monotonic()
             proc.wait()
@@ -8378,18 +8384,13 @@ class LeoHandler(BaseHTTPRequestHandler):
                 if free is not None and total > free:
                     raise _UploadNoSpace("not enough free space in the destination drive")
                 _journal_add(part)
-                with open(part, "xb"): pass
             if offset > st["received"]:
                 raise _UploadOffset("offset ahead of the data received")
-            with open(part, "r+b", buffering=1 << 20) as f:
-                f.truncate(offset)
-                f.seek(offset)
-                rem = clen
-                while rem > 0:
-                    if st["cancel"] or st["abort"]: break
-                    chunk = self.rfile.read(min(262144, rem))
-                    if not chunk: break
-                    f.write(chunk); rem -= len(chunk)
+            with open(part, "xb" if fresh else "r+b", buffering=1 << 20) as f:
+                if not fresh:
+                    f.truncate(offset)
+                    f.seek(offset)
+                rem = _write_upload_body(self.rfile, f, clen, st)
             if st["cancel"]:
                 raise ConnectionError("upload cancelled - incomplete file discarded")
             if rem != 0:
@@ -8408,6 +8409,11 @@ class LeoHandler(BaseHTTPRequestHandler):
             ok = True
             nm = "Upload · " + _short(os.path.basename(dest_path))
             self._rq_note = ("ok", nm, "uploaded" if finished else "part saved %d%%" % (100 * st["received"] // max(1, total)))
+            if not finished and self.request_version == "HTTP/1.1":
+                options = ",".join(self.headers.get_all("Connection", [])).lower().split(",")
+                if all(option.strip() != "close" for option in options):
+                    self.protocol_version = "HTTP/1.1"
+                    self.close_connection = False
             self.send_json({"success": True, "received": st["received"], "complete": finished, "file": fname})
         except _UploadNoSpace as e:
             fatal = True
@@ -8432,7 +8438,10 @@ class LeoHandler(BaseHTTPRequestHandler):
             try: self.send_json({"error": "Upload interrupted - retrying"} if gone else {"error": "Operation failed"}, 503 if gone else 500)
             except Exception: pass
         finally:
-            try: self.connection.settimeout(None)
+            self.__dict__.pop("protocol_version", None)
+            if self._rq_cancel:
+                self.close_connection = True
+            try: self.connection.settimeout(self.timeout)
             except Exception: pass
             st["conn"] = None
             st["last"] = time.monotonic()
@@ -8536,12 +8545,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                 except Exception: pass
                 with open(part_path, "xb", buffering=1 << 20) as f:
                     created = True
-                    rem = clen
-                    while rem > 0:
-                        if up_st["cancel"]: break
-                        chunk = self.rfile.read(min(262144, rem))
-                        if not chunk: break
-                        f.write(chunk); rem -= len(chunk)
+                    rem = _write_upload_body(self.rfile, f, clen, up_st)
                 if up_st["cancel"]:
                     raise ConnectionError("upload cancelled - incomplete file discarded")
                 if rem != 0:
