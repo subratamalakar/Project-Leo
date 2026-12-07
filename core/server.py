@@ -508,6 +508,9 @@ _CACHE_STAGES = {
     "prune": (84, 90, "dropping entries for missing files"),
     "trim": (90, 98, "keeping the cache within its limit"),
     "done": (98, 100, "finishing"),
+    "exit_trim": (0, 40, "keeping the cache within its limit"),
+    "exit_scan": (40, 92, "saving the thumbnail and cover index"),
+    "exit_done": (92, 100, "finishing"),
 }
 
 
@@ -535,7 +538,7 @@ def _cache_draw(force=False):
         return
     ui["next"] = now + 0.08
     low, high, what = _CACHE_STAGES[ui["stage"]]
-    share = min(1.0, ui["n"] / ui["total"]) if ui["stage"] in ("check", "scan") else 0.0
+    share = min(1.0, ui["n"] / ui["total"]) if ui["stage"] in ("check", "scan", "exit_scan") else 0.0
     pct = max(ui["pct"], int(low + (high - low) * share))
     ui["pct"] = pct
     try:
@@ -544,11 +547,12 @@ def _cache_draw(force=False):
         cols = 99
     bar_w = max(8, min(24, cols - 50))
     fill = pct * bar_w // 100
-    plain = f"  Cache check [{'█' * fill}{'░' * (bar_w - fill)}] {pct:>3}%"
+    label = ui.get("label", "Cache check")
+    plain = f"  {label} [{'█' * fill}{'░' * (bar_w - fill)}] {pct:>3}%"
     tail = f"  {what}"
     if len(plain) + len(tail) >= cols:
         tail = ""
-    line = (f"  {AMBER}Cache check{RESET} {MUTED}[{RESET}{AMBER}{'█' * fill}{RESET}{MUTED}{'░' * (bar_w - fill)}]{RESET} "
+    line = (f"  {AMBER}{label}{RESET} {MUTED}[{RESET}{AMBER}{'█' * fill}{RESET}{MUTED}{'░' * (bar_w - fill)}]{RESET} "
             f"{TEXT}{pct:>3}%{RESET}{MUTED}{tail}{RESET}")
     pad = " " * max(0, cols - len(plain) - len(tail))
     try:
@@ -783,6 +787,7 @@ def _start_tmp_watchdog():
             continue
 
 _EXIT_DONE = [False]
+_CTRLC = [False]
 
 
 def _leo_exit_cleanup(fast=False):
@@ -800,6 +805,33 @@ def _leo_exit_cleanup(fast=False):
     except Exception: pass
 
 
+def _exit_with_progress():
+    global _CACHE_UI, _STARTUP_NOTES
+    tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+    print(f"\n  {AMBER}{BOLD}◆ Cache{RESET}  {MUTED}Cleaning the media cache before Leo closes{RESET}", flush=True)
+    _STARTUP_NOTES = []
+    _CACHE_UI = {"tty": tty, "stage": "exit_trim", "n": 0, "total": max(1, _cache_file_count()), "pct": 0, "next": 0.0, "label": "Cache cleanup"}
+    _cache_draw(True)
+    try:
+        _leo_exit_cleanup()
+    except BaseException:
+        pass
+    finally:
+        _CACHE_UI = None
+    if tty:
+        try:
+            cols = shutil.get_terminal_size((100, 20)).columns - 1
+            sys.stdout.write("\r" + " " * cols + "\r")
+        except Exception:
+            pass
+    try: size = _cache_size_text(_cache_tree_size(CACHE_DIR))
+    except Exception: size = "0 MB"
+    print(f"  {GREEN}{BOLD}✓ Cache OK{RESET} {MUTED}({size}){RESET}", flush=True)
+    notes, _STARTUP_NOTES = _STARTUP_NOTES or [], None
+    for line in notes:
+        print(line, flush=True)
+
+
 def _install_exit_hooks():
     import atexit, signal
     atexit.register(_leo_exit_cleanup)
@@ -815,7 +847,10 @@ def _install_exit_hooks():
             import ctypes
             _H = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
             def _ctrl(ev):
-                if ev in (0, 1): _purge_tmp_now()
+                if ev in (0, 1):
+                    if _CTRLC[0]: return 1
+                    _CTRLC[0] = True
+                    _purge_tmp_now()
                 elif ev in (2, 5, 6):
                     _t = threading.Thread(target=_leo_exit_cleanup, kwargs={"fast": True}, daemon=True)
                     _t.start(); _t.join(4.2)
@@ -4093,6 +4128,7 @@ class _MediaCache:
             self._trim_locked((), _cache_tree_size(CACHE_DIR), "start")
 
     def finish_session(self, max_wait=10):
+        _cache_stage("exit_trim")
         self.stop()
         for _ in range(max(1, int(max_wait * 10))):
             with self.lock:
@@ -4115,7 +4151,9 @@ class _MediaCache:
             if unrecognized:
                 _cache_console(f"  {AMBER}⚠ Removed {_cache_size_text(unrecognized)} of damaged Leo cache files from the persistent cache.{RESET}")
             self.complete = False
+            _cache_stage("exit_scan")
             self._scan()
+            _cache_stage("exit_done")
             self._load_source_index()
             self.prune_missing_sources()
             self._drain_source_deletes()
@@ -9346,6 +9384,7 @@ if __name__ == "__main__":
     if _LOCAL_ONLY: _OFFLINE_OK["on"] = True
     else: check_network_first()
     _cache_phase()
+    print("  Starting Project Leo...", flush=True)
     setup_credentials()
     choose_drive_at_start()
     check_runtime()
@@ -9391,10 +9430,11 @@ if __name__ == "__main__":
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        _CTRLC[0] = True
         try: server.server_close()
         except Exception: pass
         try: _up_abort_all()
         except Exception: pass
-        _leo_exit_cleanup()
-        Y="\033[93m"; R="\033[0m"; B="\033[1m"
-        print(f"\n\n  {Y}{B}◆ Project Leo — Bye! 🦁{R}\n")
+        try: _exit_with_progress()
+        except BaseException: pass
+        print(f"\n  {AMBER}{BOLD}◆ Project Leo — Bye! 🦁{RESET}\n", flush=True)

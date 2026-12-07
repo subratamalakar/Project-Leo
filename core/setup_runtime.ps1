@@ -2119,7 +2119,6 @@ try {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'firewall_rule.ps1') -Exe $exe
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
-    Write-Host '  Starting Project Leo...'
     $owner.ReleaseMutex()
     $setupOwnsMutex = $false
     & $exe (Join-Path $PSScriptRoot 'server.py') --startup-owner $owner.SafeWaitHandle.DangerousGetHandle().ToInt64()
