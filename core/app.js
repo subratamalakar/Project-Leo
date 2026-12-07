@@ -10,7 +10,10 @@ var _viewerPop = false;
 var _navIndex = 0, _navWant = null, _moveHist = false, _renameHist = false;
 
 sessionStorage.removeItem("leo_token");
-function handle401() { location.href = "/login"; }
+function handle401() { location.replace("/login"); }
+window.addEventListener("pageshow", function (e) {
+  if (e.persisted) apiFetch(api("/api/ping"), { cache: "no-store" }).catch(function () { });
+});
 
 var leoAnalyzer = (function () {
   var probes, elements, expires, lastScan, lastEnd, drive, samples, slowUntil, failedUntil, mediaError;
@@ -154,7 +157,7 @@ function apiFetch(url, opts) {
 
 function logout() {
   apiFetch(api("/api/logout"), { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
-    .then(function (r) { if (!r.ok) throw new Error(); location.href = "/login"; })
+    .then(function (r) { if (!r.ok) throw new Error(); location.replace("/login"); })
     .catch(function () { alert("Logout was not confirmed. Reconnect and try again."); });
 }
 

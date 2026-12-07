@@ -597,6 +597,7 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
+  contain: layout paint;
   cursor: zoom-in
 }
 
@@ -616,7 +617,10 @@
   transition: opacity .2s;
   user-select: none;
   -webkit-user-drag: none;
-  pointer-events: none
+  pointer-events: none;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  image-rendering: auto
 }
 
 .pv-nav {
@@ -3542,7 +3546,6 @@ body.ap-open .ov-bg {
   }
 }
 
-/* Touch can leave :hover or :active matched after a tap on hybrid devices. */
 #viewer .pv-bar button[data-touch]:not(.is-pressed):not(.on) {
   background-color: transparent;
   color: rgba(255, 255, 255, .88);

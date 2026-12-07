@@ -16,6 +16,7 @@ from pathlib import Path
 
 WEEK = 7 * 86400
 SESSION = 12 * 3600
+REMEMBER = 10 * 365 * 86400
 ROUNDS = 600_000
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 MIN_LEN = 6
@@ -152,13 +153,9 @@ class Auth:
         for key, row in data["devices"].items():
             if (not HEX.fullmatch(key) or not isinstance(row, dict) or not HEX.fullmatch(str(row.get("family")))
                     or type(row.get("legacy")) != bool or type(row.get("until")) not in (float,int)
-                    or not math.isfinite(row["until"])):
+                    or not math.isfinite(row["until"]) or not isinstance(row.get("ip", ""), str)):
                 raise StoreError("Invalid remembered-device record.")
         self.state, self.checksum = data, checksum
-        if data["devices"]:
-            cleared = copy.deepcopy(data)
-            cleared["devices"] = {}
-            self._commit(cleared)
         self.sweep()
 
     def _commit(self, data):
@@ -295,22 +292,52 @@ class Auth:
             self.live[digest(session)]=(until,family)
             return session,raw,max(0,int(end-now)) if raw else 0
 
-    def valid(self, token):
+    def login(self, old, ip):
+        ip=str(ip)[:64]
+        with self.lock:
+            self.sweep()
+            now=self.now()
+            data=copy.deepcopy(self.state)
+            devices=data["devices"]
+            oldkey=digest(old) if HEX.fullmatch(old or "") else None
+            if oldkey: devices.pop(oldkey,None)
+            same=sorted((k for k,v in devices.items() if v.get("ip")==ip),key=lambda k:devices[k]["until"])
+            for k in same[:-7]: devices.pop(k,None)
+            while len(devices)>=4096: devices.pop(min(devices,key=lambda k:devices[k]["until"]))
+            token=secrets.token_hex(32)
+            family=secrets.token_hex(32)
+            until=now+REMEMBER
+            devices[digest(token)]=dict(family=family,until=until,legacy=False,ip=ip)
+            self._commit(data)
+            if oldkey: self.live.pop(oldkey,None)
+            self.live[digest(token)]=(until,family,ip)
+            return token,REMEMBER
+
+    def valid(self, token, ip=""):
         if not HEX.fullmatch(token): return False
         with self.lock:
             key=digest(token)
+            now=self.now()
             row=self.live.get(key)
-            if row and row[0]<=self.now(): self.live.pop(key,None);return False
-            return row is not None
+            if row is None and self.state:
+                saved=self.state["devices"].get(key)
+                if saved and not saved["legacy"] and saved["until"]>now:
+                    row=(saved["until"],saved["family"],saved.get("ip",""))
+                    self.live[key]=row
+            if row is None: return False
+            if row[0]<=now: self.live.pop(key,None);return False
+            bound=row[2] if len(row)>2 else ""
+            return not bound or not ip or bound==ip
 
     def logout(self, token, device, everywhere=False):
         with self.lock:
             key=digest(token)
             _,row=self._device(device,token)
-            families={f for f in (row and row["family"],self.live.get(key,(0,None))[1]) if f}
+            saved=self.state["devices"].get(key)
+            families={f for f in (row and row["family"],saved and saved["family"],self.live.get(key,(0,None))[1]) if f}
             if everywhere or families:
                 data=copy.deepcopy(self.state)
-                data["devices"]={k:v for k,v in data["devices"].items() if not everywhere and v["family"] not in families}
+                data["devices"]={k:v for k,v in data["devices"].items() if not everywhere and k!=key and v["family"] not in families}
                 self._commit(data)
             if everywhere:self.live.clear()
             else:self._forget_live(key,families)

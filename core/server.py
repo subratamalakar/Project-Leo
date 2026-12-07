@@ -19,6 +19,7 @@ _MEDIA_DATA_KINDS = _MEDIA_KINDS
 _CACHE_OWNER = None
 _HOUSEKEEPING = set()
 _CACHE_SIZE_AT_START = None
+_CACHE_UI = None
 
 
 def _plain(st):
@@ -288,6 +289,7 @@ def _sanitize_media_cache(preserve_paths=(), check_files=True):
                         continue
                     if not check_files:
                         continue
+                    _cache_tick()
                     valid = False
                     try:
                         st = os.lstat(cache_path)
@@ -498,31 +500,131 @@ def _clean_cache_artifacts(busy=False):
     _discard_owned(os.path.join(CACHE_DIR, ".write_test"))
 
 
+_CACHE_STAGES = {
+    "size": (0, 4, "measuring cache"),
+    "clean": (4, 6, "removing leftovers"),
+    "check": (6, 36, "checking cache files"),
+    "scan": (36, 84, "indexing thumbnails and covers"),
+    "prune": (84, 90, "dropping entries for missing files"),
+    "trim": (90, 98, "keeping the cache within its limit"),
+    "done": (98, 100, "finishing"),
+}
+
+
+def _cache_file_count():
+    count = 0
+    for kind in _MEDIA_KINDS:
+        base = os.path.join(CACHE_DIR, kind)
+        try:
+            for shard in os.listdir(base):
+                try:
+                    count += len(os.listdir(os.path.join(base, shard)))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    return count
+
+
+def _cache_draw(force=False):
+    ui = _CACHE_UI
+    if ui is None or not ui["tty"]:
+        return
+    now = time.monotonic()
+    if not force and now < ui["next"]:
+        return
+    ui["next"] = now + 0.08
+    low, high, what = _CACHE_STAGES[ui["stage"]]
+    share = min(1.0, ui["n"] / ui["total"]) if ui["stage"] in ("check", "scan") else 0.0
+    pct = max(ui["pct"], int(low + (high - low) * share))
+    ui["pct"] = pct
+    try:
+        cols = shutil.get_terminal_size((100, 20)).columns - 1
+    except Exception:
+        cols = 99
+    bar_w = max(8, min(24, cols - 50))
+    fill = pct * bar_w // 100
+    plain = f"  Cache check [{'█' * fill}{'░' * (bar_w - fill)}] {pct:>3}%"
+    tail = f"  {what}"
+    if len(plain) + len(tail) >= cols:
+        tail = ""
+    line = (f"  {AMBER}Cache check{RESET} {MUTED}[{RESET}{AMBER}{'█' * fill}{RESET}{MUTED}{'░' * (bar_w - fill)}]{RESET} "
+            f"{TEXT}{pct:>3}%{RESET}{MUTED}{tail}{RESET}")
+    pad = " " * max(0, cols - len(plain) - len(tail))
+    try:
+        sys.stdout.write("\r" + line + pad)
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def _cache_stage(name):
+    ui = _CACHE_UI
+    if ui is None:
+        return
+    ui["stage"] = name
+    ui["n"] = 0
+    _cache_draw(True)
+
+
+def _cache_tick():
+    ui = _CACHE_UI
+    if ui is not None:
+        ui["n"] += 1
+        _cache_draw()
+
+
 def _fresh_cache():
     global _CACHE_SIZE_AT_START
+    _cache_stage("size")
     _CACHE_SIZE_AT_START = _cache_tree_size(CACHE_DIR)
+    _cache_stage("clean")
     _clean_cache_artifacts()
+    _cache_stage("check")
     removed = _sanitize_media_cache()
     _MEDIA.quiet = True
     try:
+        _cache_stage("scan")
         _MEDIA.maintain(reconcile=True)
+        _cache_stage("prune")
         _MEDIA.prune_missing_sources()
+        _cache_stage("trim")
         _MEDIA.trim_at_start()
     finally:
         _MEDIA.quiet = False
     if removed:
         _cache_console(f"  {AMBER}⚠ Removed {_cache_size_text(removed)} of damaged Leo cache files from the persistent cache.{RESET}")
+    _cache_stage("done")
     _CACHE_SIZE_AT_START = _cache_tree_size(CACHE_DIR)
 
 
-_STARTUP = {"threads": [], "auth_err": None}
-
-
-def _startup_cache_job():
+def _cache_phase():
+    global _CACHE_UI
+    tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+    print(f"\n  {AMBER}{BOLD}◆ Cache{RESET}  {MUTED}Checking the media cache so thumbnails stay fresh and the cache stays in its size limit{RESET}", flush=True)
+    _CACHE_UI = {"tty": tty, "stage": "size", "n": 0, "total": max(1, _cache_file_count()), "pct": 0, "next": 0.0}
     try:
         _fresh_cache()
     except Exception as exc:
         _cache_console(f"  {AMBER}⚠ Cache start-up check could not finish: {exc}{RESET}")
+    finally:
+        _CACHE_UI = None
+    if tty:
+        try:
+            cols = shutil.get_terminal_size((100, 20)).columns - 1
+            sys.stdout.write("\r" + " " * cols + "\r")
+        except Exception:
+            pass
+    size = _cache_size_text(_CACHE_SIZE_AT_START or 0)
+    print(f"  {GREEN}{BOLD}✓ Cache OK{RESET} {MUTED}({size}){RESET}", flush=True)
+    global _STARTUP_NOTES
+    if _STARTUP_NOTES:
+        for line in _STARTUP_NOTES:
+            print(line, flush=True)
+        del _STARTUP_NOTES[:]
+
+
+_STARTUP = {"threads": [], "auth_err": None}
 
 
 def _startup_auth_job():
@@ -540,7 +642,7 @@ def _startup_warm_job():
 
 
 def _startup_begin():
-    for name, job in (("auth", _startup_auth_job), ("cache", _startup_cache_job), ("warm", _startup_warm_job)):
+    for name, job in (("auth", _startup_auth_job), ("warm", _startup_warm_job)):
         t = threading.Thread(target=job, name="leo-start-" + name, daemon=True)
         _HOUSEKEEPING.add(t)
         _STARTUP["threads"].append((name, t))
@@ -3540,6 +3642,7 @@ class _MediaCache:
                         pattern = shard + r"[0-9a-f]{38}\.bin(?:\.[0-9a-f]{8}\.tmp)?"
                         if not re.fullmatch(pattern, name):
                             continue
+                        _cache_tick()
                         path = os.path.join(parent, name)
                         st = os.lstat(path)
                         if not _owned_regular(st):
@@ -7321,7 +7424,7 @@ class LeoHandler(BaseHTTPRequestHandler):
         self.send_header("Set-Cookie", name + "=" + value + flags)
 
     def auth_check(self):
-        if _AUTH.valid(self.get_token()):
+        if _AUTH.valid(self.get_token(), self.client_address[0]):
             return True
         self.send_json({"error": "Unauthorized", "auth": False}, 401)
         return False
@@ -7348,12 +7451,11 @@ class LeoHandler(BaseHTTPRequestHandler):
                     self.send_json({"error": "Invalid username or password"}, 401); return
             if path == "/api/logout":
                 _AUTH.logout(token, device)
-                session, raw, age = "", "", 0
+                session, age = "", 0
             else:
-                issued = _AUTH.issue("", token, False)
-                session, raw, age = issued
+                session, age = _AUTH.login(token, self.client_address[0])
             self.send_response(200)
-            self._set_cookie("leo_session", session, None if session else 0)
+            self._set_cookie("leo_session", session, age)
             self._set_cookie("leo_device", "", 0)
             result = b'{"success":true}'
             self.send_header("Content-Type", "application/json")
@@ -7817,6 +7919,13 @@ class LeoHandler(BaseHTTPRequestHandler):
         if p.startswith(("/core/", "/credentials/")):
             self.send_json({"error": "Not found"}, 404); return
         if p == "/login" or p == "/login.html":
+            if _AUTH.valid(self.get_token(), self.client_address[0]):
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             self.serve_login(); return
 
         if p.startswith("/assets/"):
@@ -7836,7 +7945,7 @@ class LeoHandler(BaseHTTPRequestHandler):
 
         token = self.get_token()
         ip = self.client_address[0]
-        if not _AUTH.valid(token):
+        if not _AUTH.valid(token, ip):
             if not p.startswith("/api/") and p not in ("/app.js", "/viewer.js"):
                 self.serve_login(); return
             self.send_json({"error": "Unauthorized", "auth": False}, 401); return
@@ -9236,6 +9345,7 @@ if __name__ == "__main__":
     _startup_begin()
     if _LOCAL_ONLY: _OFFLINE_OK["on"] = True
     else: check_network_first()
+    _cache_phase()
     setup_credentials()
     choose_drive_at_start()
     check_runtime()

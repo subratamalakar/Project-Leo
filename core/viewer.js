@@ -2491,17 +2491,28 @@ function pvOpen(nm, body) {
     st.tx = Math.max(-mx, Math.min(mx, st.tx));
     st.ty = Math.max(-my, Math.min(my, st.ty));
   }
-  var applyRaf = 0, applyAnim = false, lastPct = -1;
-  function flushApply() {
-    applyRaf = 0;
-    if (destroyed) return;
-    img.style.transition = applyAnim ? "transform .22s cubic-bezier(.2,.8,.2,1)" : "none";
-    img.style.transform = "translate(" + (st.tx + st.dragX) + "px," + st.ty + "px) rotate(" + st.rot + "deg) scale(" + (st.s / st.k) + ")";
+  var applyRaf = 0, applyAnim = false, lastPct = -1, lastTr = "", wcT = 0, lblT = 0;
+  function setLbl() {
+    lblT = 0;
     var pct = Math.round(st.s * 100);
     if (pct !== lastPct) { lastPct = pct; zoomLbl.textContent = pct + "%"; }
   }
+  function boost() {
+    if (img.style.willChange !== "transform") img.style.willChange = "transform";
+    clearTimeout(wcT);
+    wcT = setTimeout(function () { img.style.willChange = ""; }, 1200);
+  }
+  function flushApply() {
+    applyRaf = 0;
+    if (destroyed) return;
+    var tr = applyAnim ? "transform .22s cubic-bezier(.2,.8,.2,1)" : "none";
+    if (tr !== lastTr) { lastTr = tr; img.style.transition = tr; }
+    img.style.transform = "translate(" + (st.tx + st.dragX) + "px," + st.ty + "px) rotate(" + st.rot + "deg) scale(" + (st.s / st.k) + ")";
+    if (!lblT) lblT = setTimeout(setLbl, 90);
+  }
   function apply(anim) {
     applyAnim = anim;
+    boost();
     if (!applyRaf) applyRaf = requestAnimationFrame(flushApply);
   }
   function zoomAt(ns, px, py, anim) {
@@ -2581,19 +2592,22 @@ function pvOpen(nm, body) {
       var preview = blobUrl; blobUrl = job.url; job.url = "";
       img.onload = null; img.onerror = null; img.src = blobUrl;
       st.preview = false; hdShow(false);
-      sizeImg(st.nw, st.nh, 1);
+      sizeImg(st.nw, st.nh, st.k);
       calcFit();
       applyNow();
       if (preview) URL.revokeObjectURL(preview);
       if (nbFn) nbFn();
     };
-    im.onload = go_;
+    var fired = false;
+    function once() { if (fired) return; fired = true; go_(); }
+    im.onload = function () { if (!im.decode) once(); };
     im.onerror = function () {
       if (job.dead || fullJob !== job) return;
       URL.revokeObjectURL(job.url); job.url = "";
       hdShow(false);
     };
     im.src = job.url;
+    if (im.decode) im.decode().then(once, function () { if (im.complete && im.naturalWidth) once(); });
   }
   function startFull() {
     if (fullJob || !st.preview || destroyed) return fullJob;
@@ -2866,7 +2880,7 @@ function pvOpen(nm, body) {
   return function destroy() {
     propsHome.insertBefore(props, propsNext);
     destroyed = true; loadSeq++; pld.stop();
-    clearTimeout(tapT);
+    clearTimeout(tapT); clearTimeout(wcT); clearTimeout(lblT);
     if (applyRaf) cancelAnimationFrame(applyRaf);
     if (ctrl) { try { ctrl.abort(); } catch (e) { } }
     vwOff(listeners); offSize();
@@ -4659,11 +4673,7 @@ function apOpen(nm, body) {
       clearTimeout(cap);
       evs.forEach(function (n) { document.removeEventListener(n, end, true); });
       window.removeEventListener("blur", end);
-      if (photoButton) {
-        t.removeEventListener("lostpointercapture", end);
-        drop();
-        return;
-      }
+      if (photoButton) t.removeEventListener("lostpointercapture", end);
       setTimeout(function () {
         drop();
         if (bar) setTimeout(function () { if (held.indexOf(t) < 0) drop(); }, 320);

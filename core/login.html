@@ -958,7 +958,7 @@
                     document.getElementById("btn-ico").className = "bi bi-check2-circle";
                     document.getElementById("btn-ico").innerHTML = "";
                     document.getElementById("btn-txt").textContent = "Welcome!";
-                    setTimeout(function () { location.href = "/"; }, 500);
+                    setTimeout(function () { location.replace("/"); }, 500);
                 } else {
                     setLoading(false);
                     showErr(d.error || "Invalid username or password.", "", false);
@@ -970,6 +970,14 @@
                 connLost(true);
             }
         }
+
+        function alreadySignedIn() {
+            fetch("/api/ping", { cache: "no-store", headers: { "X-Leo-Request": "1" } })
+                .then(function (r) { if (r.ok) location.replace("/"); })
+                .catch(function () { });
+        }
+        alreadySignedIn();
+        window.addEventListener("pageshow", function (e) { if (e.persisted) alreadySignedIn(); });
 
         document.getElementById("inp-u").addEventListener("input", function () { if (!connDown) clearErr(); });
         document.getElementById("inp-p").addEventListener("input", function () { if (!connDown) clearErr(); });
