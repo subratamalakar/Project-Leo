@@ -1,11 +1,9 @@
-#!/usr/bin/env python3
-
 import os, stat, json, mimetypes, socket, select, shutil, time, zipfile, io, threading
 from collections import OrderedDict
 from typing import NamedTuple
 import hashlib, secrets, sys, queue, tempfile, subprocess, importlib
 import errno, re, math
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 sys.dont_write_bytecode = True
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -183,26 +181,47 @@ def _discard_owned(path, tree=False, identity=None):
         pass
 
 
-def _cache_tree_size(path):
-    total = 0
+def _pmap(fn, items):
+    items = list(items)
+    if len(items) < 48:
+        for item in items:
+            yield fn(item)
+        return
+    workers = min(24, max(6, (os.cpu_count() or 2) * 3))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="leo-cache") as pool:
+        yield from pool.map(fn, items)
+
+
+def _file_size_if_plain(path):
     try:
-        _directory(path)
-        names = os.listdir(path)
+        st = os.lstat(path)
     except OSError:
         return 0
-    for name in names:
-        child = os.path.join(path, name)
+    return st.st_size if _plain(st) and stat.S_ISREG(st.st_mode) else 0
+
+
+def _cache_tree_size(path):
+    try:
+        _directory(path)
+    except OSError:
+        return 0
+    files, stack = [], [path]
+    while stack:
+        current = stack.pop()
         try:
-            st = os.lstat(child)
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if _plain(os.lstat(entry.path)):
+                                stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            files.append(entry.path)
+                    except OSError:
+                        continue
         except OSError:
             continue
-        if not _plain(st):
-            continue
-        if stat.S_ISREG(st.st_mode):
-            total += st.st_size
-        elif stat.S_ISDIR(st.st_mode):
-            total += _cache_tree_size(child)
-    return total
+    return sum(_pmap(_file_size_if_plain, files))
 
 
 def _remove_media_entry(path):
@@ -223,6 +242,14 @@ def _remove_media_entry(path):
             except IsADirectoryError:
                 os.rmdir(path)
         return True
+    except OSError:
+        return False
+
+
+def _media_entry_ok(path):
+    try:
+        st = os.lstat(path)
+        return _owned_regular(st) and st.st_size >= _HEADER_SIZE
     except OSError:
         return False
 
@@ -265,6 +292,7 @@ def _sanitize_media_cache(preserve_paths=(), check_files=True):
             except OSError:
                 _remove_media_entry(path)
                 continue
+            pending, shard_paths = [], []
             for shard in shards:
                 shard_path = os.path.join(path, shard)
                 try:
@@ -278,6 +306,7 @@ def _sanitize_media_cache(preserve_paths=(), check_files=True):
                     files = os.listdir(shard_path)
                 except OSError:
                     continue
+                shard_paths.append(shard_path)
                 for filename in files:
                     cache_path = os.path.join(shard_path, filename)
                     cache_key = os.path.normcase(os.path.abspath(cache_path))
@@ -287,17 +316,13 @@ def _sanitize_media_cache(preserve_paths=(), check_files=True):
                         if not re.fullmatch(shard + r"[0-9a-f]{38}\.bin\.[0-9a-f]{8}\.tmp", filename):
                             unknown_bytes += _remove_unknown("media cache", cache_path, f"{name}/{shard}/{filename}")
                         continue
-                    if not check_files:
-                        continue
-                    _cache_tick()
-                    valid = False
-                    try:
-                        st = os.lstat(cache_path)
-                        valid = _owned_regular(st) and st.st_size >= _HEADER_SIZE
-                    except OSError:
-                        pass
-                    if not valid:
-                        _remove_media_entry(cache_path)
+                    if check_files:
+                        pending.append(cache_path)
+            for cache_path, valid in zip(pending, _pmap(_media_entry_ok, pending)):
+                _cache_tick()
+                if not valid:
+                    _remove_media_entry(cache_path)
+            for shard_path in shard_paths:
                 try:
                     if not os.listdir(shard_path):
                         os.rmdir(shard_path)
@@ -1425,7 +1450,7 @@ _RQ_WHAT = {
     "/": "Open Leo", "/index.html": "Open Leo", "/login": "Login page", "/login.html": "Login page",
     "/api/login": "Sign in", "/api/logout": "Sign out", "/api/files": "Browse folder", "/api/drives": "Drives",
     "/api/setdrive": "Switch drive", "/api/thumb": "Thumbnails", "/api/preview": "Previews", "/api/cover": "Album covers",
-    "/api/audiometa": "Track info", "/api/view": "View file", "/api/download": "Download",
+    "/api/audiometa": "Track info", "/api/lyrics": "Lyrics", "/api/view": "View file", "/api/download": "Download",
     "/api/zipprep": "ZIP download", "/api/zip": "ZIP download", "/api/zipget": "ZIP download",
     "/api/dlcancel": "Download cancel", "/api/upload": "Upload", "/api/upcancel": "Upload cancel",
     "/api/mkdir": "New folder", "/api/rename": "Rename", "/api/move": "Move", "/api/delete": "Delete",
@@ -1536,7 +1561,7 @@ _VIDEO_EXT = (".mkv", ".mp4", ".m4v", ".webm", ".avi", ".mov", ".ts", ".m2ts", "
 _AUDIO_EXT = (".mp3", ".flac", ".wav", ".wave", ".aiff", ".aif", ".aifc", ".bwf", ".m4a", ".aac", ".ogg", ".oga", ".opus",
               ".wma", ".alac", ".ape", ".mka", ".wv")
 _ACT_FOLLOW = frozenset(("/api/view", "/api/vastream", "/api/vsub", "/api/vsubprep", "/api/vtracks", "/api/vdiag",
-                         "/api/streamlink", "/api/preview", "/api/cover", "/api/audiometa"))
+                         "/api/streamlink", "/api/preview", "/api/cover", "/api/audiometa", "/api/lyrics"))
 _ACT_BURST = {"/api/thumb": "thumbnails", "/api/preview": "previews", "/api/cover": "covers",
               "/api/audiometa": "track info"}
 _ACT_VERB = {"watch": ("▶ Watching", "watched"), "listen": ("♪ Listening", "listened"),
@@ -3658,6 +3683,7 @@ class _MediaCache:
 
     def _scan(self):
         found = {}
+        items = []
         try:
             for kind in _MEDIA_KINDS:
                 try:
@@ -3673,28 +3699,35 @@ class _MediaCache:
                     if not _plain(st) or not stat.S_ISDIR(st.st_mode):
                         continue
                     _directory(parent)
+                    pattern = re.compile(shard + r"[0-9a-f]{38}\.bin(?:\.[0-9a-f]{8}\.tmp)?")
                     for name in os.listdir(parent):
-                        pattern = shard + r"[0-9a-f]{38}\.bin(?:\.[0-9a-f]{8}\.tmp)?"
-                        if not re.fullmatch(pattern, name):
-                            continue
-                        _cache_tick()
-                        path = os.path.join(parent, name)
-                        st = os.lstat(path)
-                        if not _owned_regular(st):
-                            continue
-                        if name.endswith(".tmp"):
-                            _discard_owned(path)
-                            continue
-                        with open(path, "rb") as f:
-                            opened = os.fstat(f.fileno())
-                            if _file_identity(opened)[:4] != _file_identity(st)[:4]:
-                                raise OSError("Cache entry changed during inventory")
-                            if st.st_size >= _HEADER_SIZE and f.read(len(_MEDIA_MAGIC)) == _MEDIA_MAGIC:
-                                prior = self.entries.get(path)
-                                found[path] = (prior if prior and prior.identity == _file_identity(st)
-                                               else _media_entry(st, f, True))
-                            else:
-                                _discard_owned(path)
+                        if pattern.fullmatch(name):
+                            items.append((os.path.join(parent, name), name))
+            prior_entries = self.entries
+
+            def probe(item):
+                path, name = item
+                st = os.lstat(path)
+                if not _owned_regular(st):
+                    return path, "skip", None
+                if name.endswith(".tmp"):
+                    return path, "tmp", None
+                with open(path, "rb") as f:
+                    opened = os.fstat(f.fileno())
+                    if _file_identity(opened)[:4] != _file_identity(st)[:4]:
+                        raise OSError("Cache entry changed during inventory")
+                    if st.st_size >= _HEADER_SIZE and f.read(len(_MEDIA_MAGIC)) == _MEDIA_MAGIC:
+                        prior = prior_entries.get(path)
+                        return path, "ok", (prior if prior and prior.identity == _file_identity(st)
+                                            else _media_entry(st, f, True))
+                return path, "bad", None
+
+            for path, state, entry in _pmap(probe, items):
+                _cache_tick()
+                if state == "ok":
+                    found[path] = entry
+                elif state in ("tmp", "bad"):
+                    _discard_owned(path)
         except OSError:
             self.complete = False
             return
@@ -6569,6 +6602,36 @@ def _raw_cover(full, mt, sidecar):
     return cov
 
 
+_LYR_CACHE = OrderedDict()
+_LYR_LOCK = threading.Lock()
+
+
+def _lyr_put(key, value):
+    with _LYR_LOCK:
+        _LYR_CACHE[key] = value
+        _LYR_CACHE.move_to_end(key)
+        while len(_LYR_CACHE) > 256:
+            _LYR_CACHE.popitem(last=False)
+
+
+def audio_lyrics(full):
+    try:
+        key = (full, _file_identity(os.stat(full)))
+    except OSError:
+        return {"sync": False, "lines": []}
+    with _LYR_LOCK:
+        hit = _LYR_CACHE.get(key)
+        if hit is not None:
+            _LYR_CACHE.move_to_end(key)
+            return hit
+    try:
+        hit = audiotags.read_lyrics(full)
+    except Exception:
+        hit = {"sync": False, "lines": []}
+    _lyr_put(key, hit)
+    return hit
+
+
 def audio_meta(full, fresh=False):
     try:
         key = (full, _file_identity(os.stat(full)))
@@ -6582,13 +6645,19 @@ def audio_meta(full, fresh=False):
     if m is None:
         t = audiotags.read_tags(full, include_cover=False)
         m = {"title": t["title"], "artist": t["artist"], "album": t["album"], "year": t["year"],
-             "emb": bool(t["cover"])}
+             "emb": bool(t["cover"]), "lyr": bool(t.get("lyr"))}
         if not t.get("_err"):
             if len(_META_CACHE) > 5000:
                 _META_CACHE.clear()
             _META_CACHE[key] = m
+            if t.get("lyr"):
+                try:
+                    _lyr_put(key, audiotags.pick_lyrics(t["lyr"]))
+                except Exception:
+                    pass
     out = {k: m[k] for k in ("title", "artist", "album", "year")}
     out["unsupported"] = False
+    out["lyr"] = 1 if m.get("lyr") else 0
     try:
         first = (media_info(full).get("audio") or [{}])[0] if _ffprobe_exe() else {}
         out["rate"] = int(first.get("rate") or 0)
@@ -8094,6 +8163,13 @@ class LeoHandler(BaseHTTPRequestHandler):
             if full is None or not os.path.isfile(full):
                 self.send_json({"error": "Not found"}, 404); return
             self.send_json(audio_meta(full, fresh=True)); return
+
+        if p == "/api/lyrics":
+            rel = parse_qs(parsed.query).get("path", [""])[0]
+            full = safe_path(rel, context)
+            if full is None or not os.path.isfile(full):
+                self.send_json({"error": "Not found"}, 404); return
+            self.send_json(audio_lyrics(full)); return
 
         if p == "/api/cover":
             qs = parse_qs(parsed.query)

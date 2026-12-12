@@ -3551,3 +3551,372 @@ body.ap-open .ov-bg {
   color: rgba(255, 255, 255, .88);
   transform: none
 }
+
+.ap-lbtn {
+  display: none
+}
+
+.ap-lbtn.show {
+  display: inline-flex
+}
+
+.ap .ap-lyr {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  max-width: none;
+  overflow: hidden;
+  container-type: size;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .1s ease, transform .7s cubic-bezier(.22, 1, .36, 1), visibility 0s linear .1s
+}
+
+.ap.lyr-on .ap-lyr {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity .3s ease .42s, transform .7s cubic-bezier(.22, 1, .36, 1), visibility 0s
+}
+
+.ap-lscroll {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  will-change: scroll-position;
+  touch-action: pan-y
+}
+
+.ap .ap-lyr {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 13%, #000 86%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 13%, #000 86%, transparent 100%)
+}
+
+.ap-lscroll::-webkit-scrollbar {
+  display: none
+}
+
+.ap-lines {
+  padding: 36cqh 5% 52cqh 4px;
+  opacity: 1;
+  transition: opacity .24s ease
+}
+
+.ap-lines.plain {
+  padding-top: 14cqh
+}
+
+.ap-lines.out {
+  opacity: 0
+}
+
+.ap-ll {
+  padding: 9px 4px;
+  font-family: 'Syne', Arial, sans-serif;
+  font-weight: 700;
+  font-size: clamp(20px, 5.8vw, 28px);
+  line-height: 1.26;
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: rgba(255, 255, 255, .3);
+  transform-origin: 0 50%;
+  transition: color .7s cubic-bezier(.22, 1, .36, 1), transform .7s cubic-bezier(.22, 1, .36, 1);
+  contain: layout style;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent
+}
+
+.ap-ll.sync:active {
+  color: rgba(255, 255, 255, .7);
+  transition: color .08s ease, transform .7s cubic-bezier(.22, 1, .36, 1)
+}
+
+.ap-ll.sync.on:active {
+  color: var(--acc)
+}
+
+.ap-ll.sync {
+  cursor: pointer
+}
+
+.ap-ll.on {
+  color: var(--acc);
+  transform: scale(1.045)
+}
+
+.ap-ll.gap {
+  min-height: .9em;
+  padding-top: 0;
+  padding-bottom: 0;
+  pointer-events: none
+}
+
+.ap-ll.plain {
+  font-weight: 600;
+  font-size: clamp(17px, 4.6vw, 22px);
+  color: rgba(255, 255, 255, .82)
+}
+
+.ap-lnote {
+  margin: 0 0 14px;
+  font: 500 11px 'DM Mono', monospace;
+  color: var(--mut)
+}
+
+@media (hover: hover) {
+  .ap-ll.sync:hover {
+    color: rgba(255, 255, 255, .58);
+    transition: color .12s ease, transform .7s cubic-bezier(.22, 1, .36, 1)
+  }
+
+  .ap-ll.sync.on:hover {
+    color: var(--acc)
+  }
+}
+
+.ap.wide .ap-lyr {
+  position: relative;
+  top: auto;
+  left: auto;
+  grid-column: 2;
+  grid-row: 1;
+  width: auto;
+  height: 100%;
+  min-height: 0;
+  transform: translate3d(0, 18px, 0)
+}
+
+.ap.wide.lyr-on .ap-lyr {
+  transform: none
+}
+
+.ap.wide .ap-listwrap {
+  grid-column: 2;
+  grid-row: 1
+}
+
+.ap.wide .ap-ll {
+  font-size: clamp(26px, 2.5vw, 36px)
+}
+
+.ap.wide .ap-ll.plain {
+  font-size: clamp(20px, 1.8vw, 26px)
+}
+
+.ap-listwrap {
+  transition: opacity .3s ease .42s, visibility 0s
+}
+
+.ap.lyr-on .ap-listwrap {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .1s ease, visibility 0s linear .1s
+}
+
+.ap:not(.wide):not(.lyr-on) .ap-lyr,
+.ap.lyr-on:not(.wide) .ap-listwrap {
+  transition: none
+}
+
+.ap.lyr-on .ap-topwrap {
+  display: none
+}
+
+.ap.lyr-on:not(.wide) .ap-scroll {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+  column-gap: 14px;
+  align-items: center;
+  align-content: stretch;
+  overflow: hidden;
+  padding-top: 16px;
+  padding-left: max(18px, calc((100% - 520px) / 2));
+  padding-right: max(18px, calc((100% - 520px) / 2))
+}
+
+@media (min-width: 600px) and (min-height: 700px) {
+  .ap.lyr-on:not(.wide) .ap-scroll {
+    padding-left: max(18px, calc((100% - 560px) / 2));
+    padding-right: max(18px, calc((100% - 560px) / 2))
+  }
+}
+
+.ap.lyr-on:not(.wide) .ap-main {
+  display: contents
+}
+
+.ap.lyr-on:not(.wide) .ap-artbox {
+  grid-area: 1 / 1;
+  width: 58px;
+  height: 58px;
+  aspect-ratio: auto;
+  margin: 0
+}
+
+.ap.lyr-on:not(.wide) .ap-art {
+  width: calc(58px * min(var(--ar, 1), 1));
+  height: calc(58px * min(1 / var(--ar, 1), 1));
+  aspect-ratio: var(--ar, 1);
+  border-radius: 14px
+}
+
+.ap.lyr-on:not(.wide) .ap-eq {
+  bottom: 5px;
+  height: 9px;
+  gap: 2px
+}
+
+.ap.lyr-on:not(.wide) .ap-eq i {
+  width: 2px;
+  border-radius: 1px
+}
+
+.ap.lyr-fx .ap-artbox,
+.ap.lyr-fx .ap-info,
+.ap.lyr-fx .ap-seekrow,
+.ap.lyr-fx .ap-ctl,
+.ap.lyr-fx .ap-ctl2 {
+  position: relative;
+  z-index: 4
+}
+
+.ap.lyr-on:not(.wide) .ap-info {
+  grid-area: 1 / 2;
+  min-width: 0;
+  min-height: 0;
+  text-align: left
+}
+
+.ap.lyr-on.short:not(.wide) .ap-info {
+  grid-area: 1 / 1 / 2 / 3
+}
+
+.ap.lyr-on:not(.wide) .ap-title {
+  -webkit-line-clamp: 1;
+  line-clamp: 1
+}
+
+.ap.lyr-on:not(.wide) .ap-album {
+  margin-bottom: 0
+}
+
+.ap.lyr-on:not(.wide) .ap-info:has(.ap-artist:empty) .ap-title {
+  margin-bottom: 0
+}
+
+.ap.lyr-on:not(.wide) .ap-seekrow {
+  grid-area: 3 / 1 / 4 / 3;
+  width: 100%
+}
+
+.ap.lyr-on:not(.wide) .ap-ctl {
+  grid-area: 4 / 1 / 5 / 3
+}
+
+.ap.lyr-on:not(.wide) .ap-ctl2 {
+  grid-area: 5 / 1 / 6 / 3;
+  margin-bottom: 0
+}
+
+.ap.lyr-on:not(.wide) .ap-lyr {
+  grid-area: 2 / 1 / 3 / 3;
+  inset: 0;
+  width: auto;
+  height: auto
+}
+
+.ap.lyr-on:not(.wide) .ap-listwrap {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  overflow: hidden
+}
+
+.ap.lyr-on.short:not(.wide) .ap-scroll {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  grid-template-rows: minmax(0, 1fr) auto auto auto;
+  column-gap: 18px;
+  padding-top: 12px;
+  padding-left: 24px;
+  padding-right: 24px
+}
+
+.ap.lyr-on.short:not(.wide) .ap-info {
+  grid-area: 1 / 1;
+  align-self: end
+}
+
+.ap.lyr-on.short:not(.wide) .ap-seekrow {
+  grid-area: 2 / 1
+}
+
+.ap.lyr-on.short:not(.wide) .ap-ctl {
+  grid-area: 3 / 1
+}
+
+.ap.lyr-on.short:not(.wide) .ap-ctl2 {
+  grid-area: 4 / 1
+}
+
+.ap.lyr-on.short:not(.wide) .ap-lyr {
+  grid-area: 1 / 2 / 5 / 3
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .ap-lbtn,
+  .ap-lbtn.show,
+  .ap .ap-lyr,
+  .ap.lyr-on .ap-lyr,
+  .ap-listwrap,
+  .ap.lyr-on .ap-listwrap,
+  .ap-lines,
+  .ap-ll {
+    transition: none
+  }
+}
+
+@property --lyr-a {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: rgba(255, 255, 255, .3)
+}
+
+.ap-ll.ws .ap-w {
+  --lyr-a: rgba(255, 255, 255, .3);
+  color: transparent;
+  background-image: linear-gradient(90deg, var(--lyr-a) calc(var(--p, -10%) - 10%), rgba(255, 255, 255, .3) calc(var(--p, -10%) + 10%));
+  -webkit-background-clip: text;
+  background-clip: text;
+  transition: --lyr-a .7s cubic-bezier(.22, 1, .36, 1)
+}
+
+.ap-ll.ws.on .ap-w {
+  --lyr-a: var(--acc)
+}
+
+.ap-ll.v2 {
+  text-align: right;
+  transform-origin: 100% 50%
+}
+
+.ap-ll.bg {
+  font-size: .72em;
+  font-weight: 600
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-ll.ws .ap-w {
+    transition: none
+  }
+}
