@@ -3546,6 +3546,19 @@ body.ap-open .ov-bg {
   }
 }
 
+@media (hover: none), (pointer: coarse) {
+  #viewer .ap-ctl .lp-b:not(.lp-play):active:not(.is-pressed):not(.on),
+  #viewer .ap-ctl .lp-b:not(.lp-play):hover:not(.is-pressed):not(.on),
+  #viewer .ap-ctl .lp-b:not(.lp-play):focus:not(.is-pressed):not(.on),
+  #viewer .ap-ctl2 .lp-b:active:not(.is-pressed):not(.on),
+  #viewer .ap-ctl2 .lp-b:hover:not(.is-pressed):not(.on),
+  #viewer .ap-ctl2 .lp-b:focus:not(.is-pressed):not(.on) {
+    transform: none;
+    color: rgba(255, 255, 255, .88);
+    background-color: transparent
+  }
+}
+
 #viewer .pv-bar button[data-touch]:not(.is-pressed):not(.on) {
   background-color: transparent;
   color: rgba(255, 255, 255, .88);
@@ -3605,7 +3618,7 @@ body.ap-open .ov-bg {
 }
 
 .ap-lines {
-  padding: 36cqh 5% 52cqh 4px;
+  padding: 36cqh 4px 52cqh;
   opacity: 1;
   transition: opacity .24s ease
 }
@@ -3619,37 +3632,26 @@ body.ap-open .ov-bg {
 }
 
 .ap-ll {
-  padding: 9px 4px;
+  --pl: 4px;
+  --pr: 4px;
+  --pv: 5px;
+  padding: var(--pv) var(--pr) var(--pv) var(--pl);
   font-family: 'Syne', Arial, sans-serif;
   font-weight: 700;
-  font-size: clamp(20px, 5.8vw, 28px);
+  font-size: calc(clamp(20px, 5.8vw, 28px) * 1.12);
   line-height: 1.26;
   text-align: left;
   overflow-wrap: anywhere;
   color: rgba(255, 255, 255, .3);
+  position: relative;
   transform-origin: 0 50%;
-  transition: color .7s cubic-bezier(.22, 1, .36, 1), transform .7s cubic-bezier(.22, 1, .36, 1);
   contain: layout style;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent
 }
 
-.ap-ll.sync:active {
-  color: rgba(255, 255, 255, .7);
-  transition: color .08s ease, transform .7s cubic-bezier(.22, 1, .36, 1)
-}
-
-.ap-ll.sync.on:active {
-  color: var(--acc)
-}
-
 .ap-ll.sync {
   cursor: pointer
-}
-
-.ap-ll.on {
-  color: var(--acc);
-  transform: scale(1.045)
 }
 
 .ap-ll.gap {
@@ -3659,7 +3661,29 @@ body.ap-open .ov-bg {
   pointer-events: none
 }
 
+.ap-ll.sync {
+  transform: scale(.892857);
+  transition: transform .7s cubic-bezier(.22, 1, .36, 1)
+}
+
+.ap-ll.sync.on {
+  transform: scale(1)
+}
+
+.ap-ll.hot {
+  will-change: transform
+}
+
+.ap-ll.hot .ap-lh {
+  will-change: opacity
+}
+
+.ap-ls {
+  color: #FFAA24
+}
+
 .ap-ll.plain {
+  --pv: 9px;
   font-weight: 600;
   font-size: clamp(17px, 4.6vw, 22px);
   color: rgba(255, 255, 255, .82)
@@ -3669,17 +3693,6 @@ body.ap-open .ov-bg {
   margin: 0 0 14px;
   font: 500 11px 'DM Mono', monospace;
   color: var(--mut)
-}
-
-@media (hover: hover) {
-  .ap-ll.sync:hover {
-    color: rgba(255, 255, 255, .58);
-    transition: color .12s ease, transform .7s cubic-bezier(.22, 1, .36, 1)
-  }
-
-  .ap-ll.sync.on:hover {
-    color: var(--acc)
-  }
 }
 
 .ap.wide .ap-lyr {
@@ -3704,7 +3717,7 @@ body.ap-open .ov-bg {
 }
 
 .ap.wide .ap-ll {
-  font-size: clamp(26px, 2.5vw, 36px)
+  font-size: calc(clamp(26px, 2.5vw, 36px) * 1.12)
 }
 
 .ap.wide .ap-ll.plain {
@@ -3781,11 +3794,11 @@ body.ap-open .ov-bg {
   border-radius: 1px
 }
 
-.ap.lyr-fx .ap-artbox,
-.ap.lyr-fx .ap-info,
-.ap.lyr-fx .ap-seekrow,
-.ap.lyr-fx .ap-ctl,
-.ap.lyr-fx .ap-ctl2 {
+.ap:not(.wide) .ap-artbox,
+.ap:not(.wide) .ap-info,
+.ap:not(.wide) .ap-seekrow,
+.ap:not(.wide) .ap-ctl,
+.ap:not(.wide) .ap-ctl2 {
   position: relative;
   z-index: 4
 }
@@ -3886,23 +3899,39 @@ body.ap-open .ov-bg {
   }
 }
 
-@property --lyr-a {
-  syntax: '<color>';
-  inherits: true;
-  initial-value: rgba(255, 255, 255, .3)
+.ap-lh {
+  position: absolute;
+  left: var(--pl);
+  right: var(--pr);
+  top: var(--pv);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .45s ease
 }
 
-.ap-ll.ws .ap-w {
-  --lyr-a: rgba(255, 255, 255, .3);
+.ap-ll.on .ap-lh {
+  opacity: 1;
+  transition: opacity .2s linear
+}
+
+.ap-w {
+  --q: 0;
+  --fa: 52px;
+  --fb: 14px;
+  --fc: 18px;
+  --e: calc(0px - var(--fc) + (100% + var(--fa) + var(--fc)) * var(--q));
   color: transparent;
-  background-image: linear-gradient(90deg, var(--lyr-a) calc(var(--p, -10%) - 10%), rgba(255, 255, 255, .3) calc(var(--p, -10%) + 10%));
+  background-image: linear-gradient(90deg, #FF9500 0, #FFAA24 calc(var(--e) - var(--fa)), #FFD18A calc(var(--e) - var(--fb)), rgba(255, 209, 138, 0) calc(var(--e) + var(--fc)));
   -webkit-background-clip: text;
   background-clip: text;
-  transition: --lyr-a .7s cubic-bezier(.22, 1, .36, 1)
+  -webkit-box-decoration-break: slice;
+  box-decoration-break: slice
 }
 
-.ap-ll.ws.on .ap-w {
-  --lyr-a: var(--acc)
+.ap-w {
+  --fa: 26px;
+  --fb: 7px;
+  --fc: 9px
 }
 
 .ap-ll.v2 {
@@ -3916,7 +3945,38 @@ body.ap-open .ov-bg {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ap-ll.ws .ap-w {
+  .ap-lh,
+  .ap-ll {
     transition: none
   }
+}
+
+.ap:not(.wide) .ap-info {
+  z-index: 6
+}
+
+.ap.lyr-on:not(.wide) .ap-art {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .55), 0 0 0 1px rgba(245, 166, 35, .08)
+}
+
+.ap.lyr-on:not(.wide):not(.playing) .ap-art {
+  box-shadow: 0 2px 7px rgba(0, 0, 0, .5), 0 0 0 1px rgba(245, 166, 35, .08)
+}
+
+.ap:not(.wide) .ap-title,
+.ap:not(.wide) .ap-artist,
+.ap:not(.wide) .ap-album,
+.ap:not(.wide) .ap-seekrow,
+.ap:not(.wide) .ap-ctl,
+.ap:not(.wide) .ap-ctl2,
+.ap-chunk {
+  will-change: translate
+}
+
+.ap-lines.promo .ap-ll.sync {
+  will-change: transform
+}
+
+.ap-lines.promo .ap-ll.sync .ap-lh {
+  will-change: opacity
 }

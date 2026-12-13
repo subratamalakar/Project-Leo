@@ -3,6 +3,18 @@
 
 <head>
     <meta charset="UTF-8">
+<style>html.chk body{visibility:hidden}</style>
+<script>
+(function () {
+  var d = document.documentElement, done = false;
+  d.classList.add("chk");
+  function show() { if (done) return; done = true; d.classList.remove("chk"); }
+  var ctl = new AbortController(), timer = setTimeout(function () { ctl.abort(); show(); }, 1500);
+  fetch("/api/ping", { cache: "no-store", signal: ctl.signal, headers: { "X-Leo-Request": "1" } })
+    .then(function (r) { clearTimeout(timer); if (r.ok) location.replace("/"); else show(); })
+    .catch(function () { clearTimeout(timer); show(); });
+})();
+</script>
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
     <title>Project Leo — Sign In</title>
     <link rel="icon" type="image/svg+xml" href="/assets/logos/project-leo.svg">
