@@ -3806,7 +3806,7 @@ function apOpen(nm, body) {
   var LYR_MS = 700, LYR_EASE = "cubic-bezier(0.22, 1, 0.36, 1)", LYR_HOLD = 2500;
   var lyrAvail = false, lyrWant = false, lyrOn = false, lyrData = null, lyrPath = "", lyrRendered = "", lyrBusy = "", lyrReady = true;
   var lyrCache = {}, lyrTimes = [], lyrEls = [], lyrSync = false, lyrCur = -2, lyrRaf = 0, lyrTween = 0, lyrSelf = 0, lyrFreeAt = 0;
-  var lyrWd = {}, lyrBtnAnim = [], lyrCloseT = 0, lyrGate = 0, lyrRo = null, lyrFlip = [], lyrSavedTop = 0, lyrHoldT = 0, lyrSwapT = 0, lyrResumeT = 0, lyrSizeRaf = 0, lyrLastH = 0, lyrScrollAnim = null, lyrTouch = 0, lyrGeoDirty = true, lyrCh = 0, lyrMax = 0, lyrScrollD = 0, lyrPromo = false, lyrScrollAnims = [], lyrChunks = [];
+  var lyrWd = {}, lyrBtnAnim = [], lyrCloseT = 0, lyrGate = 0, lyrRo = null, lyrFlip = [], lyrSavedTop = 0, lyrHoldT = 0, lyrSwapT = 0, lyrResumeT = 0, lyrSizeRaf = 0, lyrLastH = 0, lyrScrollAnim = null, lyrTouch = 0, lyrGeoDirty = true, lyrCh = 0, lyrMax = 0, lyrScrollD = 0, lyrPromo = false, lyrScrollAnims = [], lyrChunks = [], lyrPrimeTok = 0;
   var lyrCanFlip = !!(window.CSS && CSS.supports && CSS.supports("translate", "1px 1px") && CSS.supports("scale", "1") && Element.prototype.animate);
   var lyrMotion = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : null;
   function lyrCalm() { return !!(lyrMotion && lyrMotion.matches); }
@@ -4054,7 +4054,23 @@ function apOpen(nm, body) {
     lyrStopTween();
     lyrSetScroll(0);
     lyrFreeAt = 0;
-    requestAnimationFrame(function () { if (!destroyed) lyrLines.classList.remove("out"); });
+    var tok = ++lyrPrimeTok;
+    if (lyrPromo && lyrSync) {
+      lyrLines.classList.add("prime");
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () {
+            if (destroyed || tok !== lyrPrimeTok) return;
+            lyrLines.classList.add("snap");
+            lyrLines.classList.remove("prime", "out");
+            requestAnimationFrame(function () { if (tok === lyrPrimeTok) lyrLines.classList.remove("snap"); });
+          });
+        });
+      });
+    } else {
+      lyrLines.classList.remove("prime", "snap");
+      requestAnimationFrame(function () { if (!destroyed) lyrLines.classList.remove("out"); });
+    }
     if (lyrOn) { lyrAlign(true); lyrKick(); }
   }
   function lyrArrive() {

@@ -3980,3 +3980,17 @@ body.ap-open .ov-bg {
 .ap-lines.promo .ap-ll.sync .ap-lh {
   will-change: opacity
 }
+
+.ap-lines.prime {
+  opacity: .02;
+  transition: none
+}
+
+.ap-lines.prime .ap-ll.sync {
+  transform: scale(1)
+}
+
+.ap-lines.prime .ap-ll.sync,
+.ap-lines.snap .ap-ll.sync {
+  transition: none
+}
