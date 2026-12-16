@@ -306,6 +306,23 @@ body {
   animation: ctxIn .16s var(--tr) both;
 }
 
+#drive-menu.closing {
+  animation: driveOut .16s var(--tr) both;
+  pointer-events: none;
+}
+
+@keyframes driveOut {
+  from {
+    opacity: 1;
+    transform: none
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(.9) translateY(-4px)
+  }
+}
+
 .drive-item {
   border-radius: 7px;
   padding: 8px 10px;

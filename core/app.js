@@ -199,7 +199,7 @@ function protBlock(paths, verb) {
   if (bad.length) guardToast({ bad: bad, blocked: blocked }, verb);
   return bad.length > 0;
 }
-async function guardCheck(paths) {
+async function guardCheck(paths, op) {
   var blocked = {}, rest = [];
   paths.forEach(function (p) {
     var it = itemAt(p);
@@ -208,7 +208,7 @@ async function guardCheck(paths) {
   if (rest.length) {
     try {
       var d = await (await apiFetch(api("/api/guard"), {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: rest })
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: rest, op: op || "" })
       })).json();
       var b = (d && d.blocked) || {};
       Object.keys(b).forEach(function (k) { blocked[k] = b[k]; });
@@ -507,14 +507,23 @@ function cancelFolderLoads() {
     im.onload = im.onerror = null; im.removeAttribute("srcset"); im.style.visibility = "hidden"; im.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"; });
   _rItems = []; _rPos = 0;
 }
+function resetSearch() {
+  var i = document.getElementById("sqi"); if (!i) return;
+  clearTimeout(_filterT);
+  if (i.value) { i.value = ""; }
+  syncSq();
+}
 async function loadAnim(p, dir) {
   cancelFolderLoads();
+  hCtx(); hCtxMulti();
+  closeDriveMenu();
   var my = ++_navSeq; _nav = true;
   var pg = document.getElementById("page");
   pg.style.cssText = "transition:opacity .14s;opacity:0;overflow:hidden";
   await wait(140);
   if (my !== _navSeq) return;
   pg.style.cssText = "transition:none;opacity:0;overflow:hidden";
+  resetSearch();
   await loadNoHistory(p);
   if (my !== _navSeq) return;
   pg.style.cssText = "transition:opacity .18s;opacity:1;overflow:hidden";
@@ -561,8 +570,9 @@ async function loadNoHistory(p, quiet, force) {
   var ctl = _listCtl = new AbortController();
   if (!quiet) document.getElementById("grid").innerHTML = '<div class="empty"><i class="bi bi-hourglass-split"></i><p>Loading...</p></div>';
   try {
-    var d = await (await apiFetch(api("/api/files?path=" + encodeURIComponent(p)), { cache: "no-store", signal: ctl.signal })).json();
+    var d = await (await apiFetch(api("/api/files?path=" + encodeURIComponent(p) + (quiet && !force ? "" : "&fresh=1")), { cache: "no-store", signal: ctl.signal })).json();
     if (seq !== _loadSeq) return;
+    if (!quiet || force) refreshDrives();
     var sig = listSig(p, d.items);
     fvSet(p, d.items); if (quiet && !force && sig === _listSig) { all = d.items || []; return; }
     _listSig = sig;
@@ -1056,10 +1066,32 @@ function clearSearch() {
 }
 window.addEventListener("pageshow", syncSq);
 
+function closeDriveMenu(m) {
+  m = m || document.getElementById("drive-menu");
+  if (!m || m._closing) return;
+  m._closing = true;
+  m.classList.add("closing");
+  setTimeout(function () { m.remove(); }, 160);
+}
+function applyDrives(list) {
+  _allDrives = list || [];
+  var a = _allDrives.filter(function (x) { return x.active; })[0];
+  if (a && a.total > 0) renderDisk({ total: a.total, used: a.used, free: a.free }, a.letter);
+  bread();
+  var m = document.getElementById("drive-menu");
+  if (m && !m._closing && m._fill) m._fill();
+}
+function refreshDrives() {
+  return apiFetch(api("/api/drives")).then(function (r) { return r.json(); }).then(function (d) {
+    applyDrives(d && d.drives);
+  }).catch(function () { });
+}
+function refreshDisk() { return refreshDrives(); }
 function toggleDriveMenu(e) {
   e.stopPropagation();
   var existing = document.getElementById("drive-menu");
-  if (existing) { existing.remove(); return; }
+  if (existing && !existing._closing) { closeDriveMenu(existing); return; }
+  if (existing) existing.remove();
 
   var menu = document.createElement("div");
   menu.id = "drive-menu";
@@ -1071,26 +1103,31 @@ function toggleDriveMenu(e) {
     return parseFloat((b / Math.pow(k, i)).toFixed(1)) + " " + s[i];
   }
 
-  _allDrives.forEach(function (drv) {
-    var pct = drv.total > 0 ? Math.round((drv.used / drv.total) * 100) : 0;
-    var col = pct > 85 ? "var(--dan)" : pct > 60 ? "var(--acc)" : "var(--ok)";
-    var item = document.createElement("div");
-    item.className = "drive-item" + (drv.active ? " drive-item-active" : "");
-    item.innerHTML =
-      '<div class="drive-item-top">'
-      + '<i class="bi bi-hdd-fill" style="color:' + (drv.active ? "var(--acc)" : "var(--mut)") + ';font-size:14px"></i>'
-      + '<span class="drive-item-letter">' + esc(drv.letter) + '</span>'
-      + (drv.active ? '<span class="drive-item-badge">Root</span>' : '')
-      + '<span class="drive-item-free" style="color:' + col + '">' + fmtSize(drv.free) + ' free</span>'
-      + '</div>'
-      + (drv.total > 0
-        ? '<div class="drive-item-track"><div class="drive-item-fill" style="width:' + pct + '%;background:' + col + '"></div></div>'
-        : '');
-    if (!drv.active) {
-      item.onclick = function () { switchDrive(drv.letter); };
-    }
-    menu.appendChild(item);
-  });
+  function fill() {
+    menu.innerHTML = "";
+    _allDrives.forEach(function (drv) {
+      var pct = drv.total > 0 ? Math.round((drv.used / drv.total) * 100) : 0;
+      var col = pct > 85 ? "var(--dan)" : pct > 60 ? "var(--acc)" : "var(--ok)";
+      var item = document.createElement("div");
+      item.className = "drive-item" + (drv.active ? " drive-item-active" : "");
+      item.innerHTML =
+        '<div class="drive-item-top">'
+        + '<i class="bi bi-hdd-fill" style="color:' + (drv.active ? "var(--acc)" : "var(--mut)") + ';font-size:14px"></i>'
+        + '<span class="drive-item-letter">' + esc(drv.letter) + '</span>'
+        + (drv.active ? '<span class="drive-item-badge">Root</span>' : '')
+        + '<span class="drive-item-free" style="color:' + col + '">' + fmtSize(drv.free) + ' free</span>'
+        + '</div>'
+        + (drv.total > 0
+          ? '<div class="drive-item-track"><div class="drive-item-fill" style="width:' + pct + '%;background:' + col + '"></div></div>'
+          : '');
+      item.onclick = function () {
+        if (drv.active) { closeDriveMenu(menu); reload(); refreshDisk(); }
+        else switchDrive(drv.letter);
+      };
+      menu.appendChild(item);
+    });
+  }
+  fill();
 
   var chip = e.currentTarget;
   var rect = chip.getBoundingClientRect();
@@ -1098,16 +1135,18 @@ function toggleDriveMenu(e) {
   menu.style.left = rect.left + "px";
   document.body.appendChild(menu);
 
+  menu._fill = fill;
+  refreshDrives();
+
   setTimeout(function () {
     document.addEventListener("click", function _close(ev) {
-      if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener("click", _close); }
+      if (!menu.contains(ev.target)) { closeDriveMenu(menu); document.removeEventListener("click", _close); }
     });
   }, 0);
 }
 
 async function switchDrive(letter) {
-  var menu = document.getElementById("drive-menu");
-  if (menu) menu.remove();
+  closeDriveMenu();
   try {
     var d = await (await apiFetch(api("/api/setdrive"), {
       method: "POST",
@@ -1160,7 +1199,7 @@ async function cRename() {
   hCtx();
   if (!ct) return;
   var nm = ct.nm, fp = ct.fp;
-  var g = await guardCheck([fp]);
+  var g = await guardCheck([fp], "rename");
   if (g.bad.length) { guardToast(g, "rename"); return; }
   showRename(nm);
 }

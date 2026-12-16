@@ -2216,6 +2216,8 @@ _WIN_ROOT_SELF = {
 _WIN_ROOTS = {}
 _ROOT_ATTR = {}
 _KNOWN = None
+_KNOWN_LOCK = threading.Lock()
+_KNOWN_REGISTRY = {}
 
 
 def _has_windows(root):
@@ -2228,41 +2230,290 @@ def _has_windows(root):
     return v
 
 
-def _known_folders():
-    global _KNOWN
-    if _KNOWN is not None: return _KNOWN
-    found = {}
-    if os.name == "nt":
-        try:
-            import ctypes, uuid
-            from ctypes import wintypes
+_FALLBACK_KNOWN_IDS = (
+    "008CA0B1-55B4-4C56-B8A8-4DE4B299D3BE", "724EF170-A42D-4FEF-9F26-B60E846FBA4F",
+    "EDC0FE71-98D8-4F4A-B920-C8DC133CB165", "B2C5E279-7ADD-439F-B28C-C41FE1BBF672",
+    "7BE16610-1F7F-44AC-BFF0-83E15F2FFCA1", "7CFBEFBC-DE1F-45AA-B843-A542AC536CC9",
+    "559D40A3-A036-40FA-AF61-84CB430A4D34", "A3918781-E5F2-4890-B3D9-A7E54332328C",
+    "AB5FB87B-7CE2-4F83-915D-550846C9537B", "9E52AB10-F80D-49DF-ACB8-4330F5687855",
+    "56784854-C6CB-462B-8169-88E350ACB882", "2B0F765D-C0E9-4171-908E-08A611B84FF6",
+    "3DB40B20-2A30-4DBE-917E-771DD21DD099", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641",
+    "DBE8E08E-3053-4BBC-B183-2A7B2B191E59", "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
+    "374DE290-123F-4565-9164-39C4925E467B", "1777F761-68AD-4D8A-87BD-30B759FA33DD",
+    "054FAE61-4DD8-4787-80B6-090220C4B700", "D9DC8A3B-B784-432E-A781-5A1130A75963",
+    "BCB5256F-79F6-4CEE-B725-DC34E402FD46", "352481E8-33BE-4251-BA85-6007CAEDCF9D",
+    "1B3EA5DC-B587-4786-B4EF-BD1DC332AEAE", "BFB9D5E0-C6A9-404C-B2B2-AE6DB6AF4968",
+    "F1B32785-6FBA-4FCF-9D55-7B8E7F157091", "A520A1A4-1780-4FF6-BD18-167343C5AF16",
+    "F42EE2D3-909F-4907-8871-4C22FC0BF756", "7D83EE9B-2244-4E70-B1F5-5393042AF1E4",
+    "A0C69A99-21C8-4671-8703-7934162FCF1D", "0DDD015D-B06C-45D5-8C4C-F59713854639",
+    "35286A68-3C57-41A1-BBB1-0EAE73D76C95", "4BD8D571-6D19-48D3-BE97-422220080E43",
+    "C5ABBF53-E17F-4121-8900-86626FC2C973", "31C0DD25-9439-4F12-BF41-7FF4EDA38722",
+    "2C36C0AA-5812-4B87-BFD0-4CD0DFB19B39", "69D2CF90-FC33-4FB7-9A0C-EBB0F0FCB43C",
+    "33E28130-4E1E-4676-835A-98395C3BC3BB", "DE92C1C7-837F-4F69-A3BB-86E631204A23",
+    "9274BD8D-CFD1-41C3-B35E-B13F55A758F4", "5E6C858F-0E22-4760-9AFE-EA3317B67173",
+    "A77F5D77-2E2B-44C3-A6A2-ABA601054A51", "52A4F021-7B75-48A9-9F6B-4B87A210BC8F",
+    "AE50C081-EBD2-438A-8655-8A092E34987A", "2F8B40C2-83ED-48EE-B383-A1F157EC6F9A",
+    "C870044B-F49E-4126-A9C3-B52A1FF411E8", "AAA8D5A5-F1D6-4259-BAA8-78E7EF60835E",
+    "3EB685DB-65F9-4CF6-A03A-E3EF65729F3D", "00BCFC5A-ED94-4E48-96A1-3F6217F21990",
+    "4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4", "3B193882-D3AD-4EAB-965A-69829D1FB59F",
+    "7D1D3A04-DEBB-4115-95CF-2F29DA2920DA", "B7BEDE81-DF94-4682-A7D8-57A52620B86F",
+    "0D4C3DB6-03A3-462F-A0E6-08924C41B5D4", "7E636BFE-DFA9-4D5E-B456-D7B39851D8A9",
+    "8983036C-27C0-404B-8F08-102D10DCFD74", "A75D362E-50FC-4FB7-AC2C-A8BEAA314493",
+    "A52BBA46-E9E1-435F-B3D9-28DAA648C0F6", "767E6811-49CB-4273-87C2-20F355E1085B",
+    "24D89E24-2F19-4534-9DDE-6A6671FBB8FE", "C3F2459E-80D6-45DC-BFEF-1F769F2BE730",
+    "339719B5-8C47-4894-94C2-D8F77ADD44A6",
+    "625B53C3-AB48-4EC1-BA1F-A1EF4146FC19", "B97D20BB-F46A-4C97-BA10-5E3608430854",
+    "A63293E8-664E-48DB-A079-DF759E0509F7", "9E3995AB-1F9C-4F13-B827-48B24B6C7174",
+    "5CD7AEE2-2219-4A67-B85D-6C9CE15660CB", "BCBD3057-CA5C-4622-B42D-BC56DB0AE516",
+    "18989B1D-99B5-455B-841C-AB7C74E4DDFC",
+)
+_KNOWN_EXPLORER_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+_KNOWN_VIRTUAL = 1
+_KNOWN_PERUSER = 4
+_KNOWN_PATH_FLAGS = 0x4000
 
-            class _GUID(ctypes.Structure):
-                _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
-            shell = ctypes.WinDLL("shell32")
-            ole = ctypes.WinDLL("ole32")
-            shell.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(_GUID), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
-            shell.SHGetKnownFolderPath.restype = ctypes.c_long
-            ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
-            for name, g in (("Desktop", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"),
-                            ("Documents", "FDD39AD0-238F-46AF-ADB4-6C85480369C7"),
-                            ("Downloads", "374DE290-123F-4565-9164-39C4925E467B"),
-                            ("Music", "4BD8D571-6D19-48D3-BE97-422220080E43"),
-                            ("Pictures", "33E28130-4E1E-4676-835A-98395C3BC3BB"),
-                            ("Videos", "18989B1D-99B5-455B-841C-AB7C74E4DDFC")):
-                try:
-                    u = uuid.UUID(g)
-                    guid = _GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
-                    out = ctypes.c_void_p()
-                    if shell.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) == 0 and out.value:
-                        try: found[os.path.normcase(os.path.normpath(ctypes.wstring_at(out.value)))] = name
-                        finally: ole.CoTaskMemFree(out.value)
-                except Exception:
-                    pass
-        except Exception:
+
+def _known_registry_items(winreg, hive, path, *, values=False):
+    opened = False
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY, 0):
+        if view == 0 and opened:
+            break
+        try:
+            with winreg.OpenKey(hive, path, 0, winreg.KEY_READ | view) as key:
+                stamp = winreg.QueryInfoKey(key)
+                opened = True
+                cache_key = (hive, path, view)
+                cached = _KNOWN_REGISTRY.get(cache_key)
+                if cached and cached[0] == stamp:
+                    items = cached[1]
+                else:
+                    count = stamp[1 if values else 0]
+                    read = winreg.EnumValue if values else winreg.EnumKey
+                    items = []
+                    for index in range(count):
+                        try:
+                            items.append(read(key, index))
+                        except OSError:
+                            break
+                    if len(items) == count:
+                        _KNOWN_REGISTRY[cache_key] = (stamp, items)
+                yield from items
+        except OSError:
+            continue
+
+
+def _registered_folder_ids():
+    import winreg
+
+    path = _KNOWN_EXPLORER_KEY + r"\FolderDescriptions"
+    return dict.fromkeys(name.strip("{}").upper() for name in
+                         _known_registry_items(winreg, winreg.HKEY_LOCAL_MACHINE, path))
+
+
+def _registry_folders(resolved, rejected, unresolved):
+    import winreg
+
+    values = {}
+    have_personal = any(personal for _, personal in resolved.values())
+    for subkey in ("User Shell Folders", "Shell Folders"):
+        if have_personal and subkey == "Shell Folders":
+            break
+        path = _KNOWN_EXPLORER_KEY + "\\" + subkey
+        for name, value, kind in _known_registry_items(winreg, winreg.HKEY_CURRENT_USER, path, values=True):
+            key = name.strip("{}").upper()
+            if key in resolved or key in rejected or (have_personal and key not in unresolved):
+                continue
+            if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and isinstance(value, str):
+                values.setdefault(key, os.path.expandvars(value))
+    return values.values()
+
+
+def _shell_known_folders():
+    import ctypes, uuid
+    from ctypes import wintypes as w
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("data1", ctypes.c_uint32), ("data2", ctypes.c_uint16),
+                    ("data3", ctypes.c_uint16), ("data4", ctypes.c_ubyte * 8)]
+
+    hresult = ctypes.c_int32
+    pointer = ctypes.c_void_p
+    guid_ptr = ctypes.POINTER(GUID)
+    out_ptr = ctypes.POINTER(pointer)
+    ole = ctypes.WinDLL("ole32")
+    shell = ctypes.WinDLL("shell32")
+    ole.CoInitializeEx.argtypes = (pointer, w.DWORD)
+    ole.CoInitializeEx.restype = hresult
+    ole.CoUninitialize.argtypes = ()
+    ole.CoUninitialize.restype = None
+    ole.CoCreateInstance.argtypes = (guid_ptr, pointer, w.DWORD, guid_ptr, out_ptr)
+    ole.CoCreateInstance.restype = hresult
+    ole.CoTaskMemFree.argtypes = (pointer,)
+    ole.CoTaskMemFree.restype = None
+    get_path = shell.SHGetKnownFolderPath
+    get_path.argtypes = (guid_ptr, w.DWORD, w.HANDLE, out_ptr)
+    get_path.restype = hresult
+
+    def com_method(obj, slot, result, *args):
+        table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(pointer)))[0]
+        return ctypes.WINFUNCTYPE(result, pointer, *args)(table[slot])
+
+    def release(obj):
+        if obj:
+            com_method(obj, 2, w.ULONG)(obj)
+
+    resolved, rejected, unresolved = {}, set(), set()
+    init = ole.CoInitializeEx(None, 2)
+    if init < 0 and init != hresult(0x80010106).value:
+        return resolved, rejected, unresolved
+    manager = pointer()
+    try:
+        clsid = GUID.from_buffer_copy(uuid.UUID("4DF0C730-DF9D-4AE3-9153-AA6B82E9795A").bytes_le)
+        iid = GUID.from_buffer_copy(uuid.UUID("8BE2D872-86AA-4D47-B776-32CCA40C7018").bytes_le)
+        ids = {}
+        get_folder = None
+        if ole.CoCreateInstance(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(manager)) >= 0 and manager:
+            get_ids = com_method(manager, 5, hresult, ctypes.POINTER(guid_ptr), ctypes.POINTER(w.UINT))
+            get_folder = com_method(manager, 6, hresult, guid_ptr, out_ptr)
+            array, count = guid_ptr(), w.UINT()
+            try:
+                if get_ids(manager, ctypes.byref(array), ctypes.byref(count)) >= 0 and array:
+                    ids.update(dict.fromkeys(str(uuid.UUID(bytes_le=bytes(array[i]))).upper()
+                                             for i in range(count.value)))
+            finally:
+                if array:
+                    ole.CoTaskMemFree(ctypes.cast(array, pointer))
+
+        try:
+            ids.update(_registered_folder_ids())
+        except (OSError, ImportError):
             pass
-    _KNOWN = found
-    return found
+        ids.update(dict.fromkeys(_FALLBACK_KNOWN_IDS))
+        for name in ids:
+            try:
+                guid = GUID.from_buffer_copy(uuid.UUID(name).bytes_le)
+            except ValueError:
+                continue
+            category = ctypes.c_int()
+            if get_folder is not None:
+                folder = pointer()
+                try:
+                    if get_folder(manager, ctypes.byref(guid), ctypes.byref(folder)) >= 0 and folder:
+                        get_category = com_method(folder, 4, hresult, ctypes.POINTER(ctypes.c_int))
+                        if get_category(folder, ctypes.byref(category)) < 0:
+                            category.value = 0
+                finally:
+                    release(folder)
+            if category.value == _KNOWN_VIRTUAL:
+                rejected.add(name)
+                continue
+
+            personal = category.value in (0, _KNOWN_PERUSER) or name in _FALLBACK_KNOWN_IDS
+            out = pointer()
+            try:
+                if get_path(ctypes.byref(guid), _KNOWN_PATH_FLAGS, None, ctypes.byref(out)) >= 0 and out:
+                    resolved[name] = (ctypes.wstring_at(out.value), personal)
+                elif personal:
+                    unresolved.add(name)
+            finally:
+                if out:
+                    ole.CoTaskMemFree(out)
+    finally:
+        try:
+            release(manager)
+        finally:
+            if init >= 0:
+                ole.CoUninitialize()
+    return resolved, rejected, unresolved
+
+
+def _known_path_key(path):
+    if "\0" in path:
+        return ""
+    path = os.path.normcase(os.path.normpath(path))
+    if path.startswith("\\\\?\\unc\\"):
+        path = "\\\\" + path[8:]
+    elif path.startswith("\\\\?\\"):
+        if path[5:7] == ":\\":
+            path = path[4:]
+        elif not re.match(r"^\\\\\?\\volume\{[0-9a-f-]{36}\}\\", path):
+            return ""
+    drive, tail = os.path.splitdrive(path)
+    if (drive and tail.startswith("\\") and tail != "\\" and
+            not path.startswith("\\\\.\\") and not path.endswith((".library-ms", ".search-ms"))):
+        return path
+    return ""
+
+
+def _known_folders(refresh=False):
+    global _KNOWN
+    if os.name != "nt":
+        return {}, {}
+    max_age = 5.0 if refresh else 60.0
+    cached = _KNOWN
+    if cached and time.monotonic() - cached[0] < max_age:
+        return cached[1]
+    with _KNOWN_LOCK:
+        cached = _KNOWN
+        if cached and time.monotonic() - cached[0] < max_age:
+            return cached[1]
+        try:
+            resolved, rejected, unresolved = _shell_known_folders()
+        except (OSError, AttributeError, ImportError):
+            resolved, rejected, unresolved = {}, set(), set()
+        paths = {}
+        for path, personal in resolved.values():
+            key = _known_path_key(path)
+            if key:
+                paths[key] = paths.get(key, False) or personal
+        try:
+            for path in _registry_folders(resolved, rejected, unresolved):
+                key = _known_path_key(path)
+                if key:
+                    paths[key] = True
+        except (OSError, ImportError):
+            pass
+
+        folders, parents = {}, {}
+        for path, personal in paths.items():
+            try:
+                target = _known_path_key(os.path.realpath(path))
+            except OSError:
+                target = ""
+            for key in (path, target) if target and target != path else (path,):
+                folders.setdefault(key, os.path.basename(path))
+                if personal:
+                    parent = os.path.dirname(key)
+                    while parent != os.path.dirname(parent):
+                        parents.setdefault(parent, set()).add(key)
+                        parent = os.path.dirname(parent)
+
+        snapshot = (folders, parents) if folders or cached is None else cached[1]
+        _KNOWN = (time.monotonic(), snapshot)
+        return snapshot
+
+
+def _known_directory(path):
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def _known_folder_protection(path, *, directory=None, refresh=False):
+    if os.name != "nt" or directory is False:
+        return ""
+    folders, parents = _known_folders(refresh)
+    key = _known_path_key(path)
+    name = folders.get(key)
+    if name and (directory or _known_directory(path)):
+        return ("\u201c" + name + "\u201d is a Windows folder on this PC. "
+                "The folder itself is protected, what is inside can be changed")
+    if any(_known_directory(child) for child in parents.get(key, ())):
+        return "This folder contains a protected Windows folder"
+    return ""
 
 
 def _root_item_hidden_system(root, top):
@@ -2279,7 +2530,7 @@ def _root_item_hidden_system(root, top):
     return val
 
 
-def _protect_info(full, context):
+def _protect_info(full, context, *, known=True, directory=None, refresh=False):
     try:
         path = os.path.normpath(full)
         if os.path.normcase(path) == os.path.normcase(context.root): return None
@@ -2304,13 +2555,55 @@ def _protect_info(full, context):
             return ("Windows app settings folder. Changing it can break your apps", False)
         if len(parts) == 3 and low[2].startswith("ntuser.dat"):
             return ("Windows user settings file in use by Windows", False)
-    known = _known_folders().get(os.path.normcase(path))
     if known:
-        return ("\u201c" + known + "\u201d is a Windows personal folder. The folder itself is protected, what is inside can be changed", False)
+        reason = _known_folder_protection(path, directory=directory, refresh=refresh)
+        if reason:
+            return (reason, False)
     return None
 
 
 _IN_USE_MSG = "It is open on the host PC in another program (Windows or an app)"
+
+
+def _shell_display_name(path):
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+
+        class _FI(ctypes.Structure):
+            _fields_ = [("hIcon", ctypes.c_void_p), ("iIcon", ctypes.c_int), ("dwAttributes", w.DWORD),
+                        ("szDisplayName", w.WCHAR * 260), ("szTypeName", w.WCHAR * 80)]
+        sh = ctypes.WinDLL("shell32", use_last_error=True)
+        sh.SHGetFileInfoW.argtypes = [w.LPCWSTR, w.DWORD, ctypes.POINTER(_FI), w.UINT, w.UINT]
+        sh.SHGetFileInfoW.restype = ctypes.c_size_t
+        fi = _FI()
+        if sh.SHGetFileInfoW(os.path.abspath(path), 0, ctypes.byref(fi), ctypes.sizeof(fi), 0x200):
+            return fi.szDisplayName
+    except Exception:
+        pass
+    return ""
+
+
+def _rename_lock(full, new_name=""):
+    if os.name != "nt" or not os.path.isdir(full): return ""
+    try:
+        if not (os.stat(full).st_file_attributes & 5): return ""
+        ini = os.path.join(full, "desktop.ini")
+        with open(ini, "rb") as f: raw = f.read(65536)
+        if raw[:2] in (b"\xff\xfe", b"\xfe\xff"): text = raw.decode("utf-16", "ignore")
+        else: text = raw.decode("utf-8", "ignore")
+        if not re.search(r"(?im)^\s*LocalizedResourceName\s*=", text): return ""
+        shown = _shell_display_name(full).strip()
+        if not shown: return ""
+        real = os.path.basename(os.path.normpath(full))
+        if new_name and shown.casefold() == new_name.casefold() and real.casefold() != shown.casefold(): return ""
+        if real.casefold() != shown.casefold():
+            return ("Windows shows this folder as \u201c%s\u201d in Explorer whatever its real name is. "
+                    "Rename it back to \u201c%s\u201d to undo an earlier rename" % (shown, shown))
+        return ("Windows shows this folder under the fixed name \u201c%s\u201d, so a new name would not appear in Explorer "
+                "and Windows could create a second \u201c%s\u201d folder" % (shown, shown))
+    except Exception:
+        return ""
 
 
 def _win_probe():
@@ -2500,48 +2793,42 @@ def _open_on_pc(names):
                                           else "%s and %d more" % (names[0], len(names) - 1))
 
 
-def _in_use_reason(path, skip_share=False):
+def _in_use_reason(path, skip_share=False, budget=0.0):
     if os.name != "nt": return ""
     try:
         busy = _win_probe()
-        if not skip_share and busy(path):
+        if not os.path.isdir(path):
+            if skip_share or not busy(path): return ""
+            time.sleep(0.25)
+            if not busy(path): return ""
             ap, imgs = os.path.abspath(path), []
             names = _rm_holders([ap], imgs) if len(ap) < 260 else []
             if "explorer.exe" in imgs: return _shell_hold(path)
             return _open_on_pc(names)
-        if not os.path.isdir(path):
-            names = _title_names(_window_titles())
-            if names and _shown_in_window(os.path.basename(path), names): return "It is shown in a program window on the host PC"
-            p = os.path.abspath(path)
-            if len(p) < 260:
-                holders = _rm_holders([p])
-                if holders: return _open_on_pc(holders)
-            return ""
-        if os.path.islink(path): return ""
-        files, complete = [], True
-        deadline = time.monotonic() + 4.0
+        if skip_share or budget <= 0 or os.path.islink(path): return ""
+        used, complete = [], True
+        deadline = time.monotonic() + budget
         for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
             dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
             for name in filenames:
-                files.append(os.path.join(dirpath, name))
+                fp = os.path.join(dirpath, name)
+                if busy(fp): used.append(fp)
             if time.monotonic() > deadline:
                 complete = False
                 break
-        used = set() if skip_share else set(fp for fp in files if busy(fp))
-        names = _title_names(_window_titles())
-        if names:
-            used.update(fp for fp in files if fp not in used and _shown_in_window(os.path.basename(fp), names))
-        rest = [os.path.abspath(fp) for fp in files if fp not in used]
-        rest = [fp for fp in rest if len(fp) < 260]
-        for i in range(0, len(rest), 128):
-            if time.monotonic() > deadline:
-                complete = False
-                break
-            _rm_find(rest[i:i + 128], deadline, used)
+        if used:
+            time.sleep(0.25)
+            used = [fp for fp in used if busy(fp)]
+        if not used: return ""
+        names = []
+        for fp in used[:12]:
+            p = os.path.abspath(fp)
+            if len(p) < 260: names.extend(_rm_holders([p]))
+        names = list(dict.fromkeys(n.strip() for n in names if n and n.strip()))
+        who = "another program" if not names else (names[0] if len(names) == 1 else "%s and %d more" % (names[0], len(names) - 1))
         count = len(used)
-        if count:
-            return ("%s%d item%s inside %s open on the host PC in another program"
-                    % ("" if complete else "At least ", count, "" if count == 1 else "s", "is" if count == 1 else "are"))
+        return ("%s%d item%s inside %s open on the host PC in %s"
+                % ("" if complete else "At least ", count, "" if count == 1 else "s", "is" if count == 1 else "are", who))
     except Exception:
         pass
     return ""
@@ -2701,13 +2988,13 @@ def _shell_hold(path):
     return _shell_say("", "this file")
 
 
-def _block_reason(full, context, probe=True, owner=None):
+def _block_reason(full, context, probe=True, owner=None, deep=False):
     if not full: return "This item can\u2019t be changed from here"
     if os.path.normcase(os.path.normpath(full)) == os.path.normcase(context.root):
         return "The drive itself can\u2019t be changed"
     if _under(_INSTALLATION, os.path.normcase(full)):
         return "Project Leo is stored here and needs it to run"
-    info = _protect_info(full, context)
+    info = _protect_info(full, context, refresh=True)
     if info: return info[0]
     who = _leo_using(full, ignore=owner)
     if who and who != "self": return _busy_text(who)
@@ -2716,7 +3003,7 @@ def _block_reason(full, context, probe=True, owner=None):
         r = _shell_block(full)
         if r: return r
         own = bool(owner) and bool(_leo_using(full))
-        r = _in_use_reason(full, skip_share=own)
+        r = _in_use_reason(full, skip_share=own, budget=1.2 if deep else 0.0)
         if r: return r
     return ""
 
@@ -2724,7 +3011,7 @@ def _block_reason(full, context, probe=True, owner=None):
 def _write_block(folder, context):
     if not folder: return "This folder isn\u2019t available"
     if os.path.normcase(os.path.normpath(folder)) == os.path.normcase(context.root): return ""
-    info = _protect_info(folder, context)
+    info = _protect_info(folder, context, known=False)
     if info and info[1]: return "View only: " + info[0]
     return ""
 
@@ -2978,13 +3265,19 @@ def _name_problem(name):
     return "Invalid name"
 
 
-def _move_reason(e):
+def _move_reason(e, path=None):
     if isinstance(e, LeoBusy):
         return str(e) or _busy_text("other")
     if isinstance(e, PathTooLong):
         return "Path too long (Windows limit is about 260 characters)"
     we = getattr(e, "winerror", None)
     en = getattr(e, "errno", None)
+    if path and we in (5, 32, 33, 1224):
+        try:
+            found = _in_use_reason(path, budget=2.0)
+        except Exception:
+            found = ""
+        if found: return found
     if we in (32, 33, 1224):
         return "It is open on the host PC in another program"
     if we == 5 or (isinstance(e, PermissionError) and we is None):
@@ -3023,13 +3316,27 @@ def _move_reason(e):
     return "Unexpected error" + (" (code %s)" % code if code else "") + detail
 
 
+def _rename_retry(src, dst):
+    delay = 0.12
+    for attempt in range(4):
+        try:
+            os.rename(src, dst)
+            return
+        except OSError as e:
+            if attempt == 3 or os.name != "nt" or getattr(e, "winerror", None) not in (5, 32, 33, 1224): raise
+            time.sleep(delay)
+            delay *= 2
+
+
 def _move_item(src, dst, owner=None):
     who = _leo_using(src, ignore=owner)
     if who and who != "self": raise LeoBusy(_busy_text(who))
     if os.path.lexists(dst) and os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(dst)):
         raise FileExistsError(183, "exists")
+    reason = _known_folder_protection(src, refresh=True)
+    if reason: raise LeoBusy(reason)
     try:
-        os.rename(src, dst)
+        _rename_retry(src, dst)
     except OSError as e:
         if os.name == "nt" and len(os.path.abspath(dst)) >= 260 and getattr(e, "winerror", None) in (2, 3, 123, 206):
             raise PathTooLong() from e
@@ -3044,6 +3351,8 @@ def _rm_readonly(func, path, *_exc):
 def _delete_item(full, owner=None):
     who = _leo_using(full, ignore=owner)
     if who and who != "self": raise LeoBusy(_busy_text(who))
+    reason = _known_folder_protection(full, refresh=True)
+    if reason: raise LeoBusy(reason)
     if os.path.isfile(full) or os.path.islink(full):
         try: os.remove(full)
         except PermissionError:
@@ -3051,7 +3360,7 @@ def _delete_item(full, owner=None):
         return
     if not os.path.isdir(full): raise FileNotFoundError(2, "missing")
     tmp = os.path.join(os.path.dirname(full), ".leodel-" + secrets.token_hex(6) + ".leopart")
-    os.rename(full, tmp)
+    _rename_retry(full, tmp)
     _journal_add(tmp)
     try:
         try: shutil.rmtree(tmp, onexc=_rm_readonly)
@@ -8122,6 +8431,8 @@ class LeoHandler(BaseHTTPRequestHandler):
             if full is None:
                 self.send_json({"error": "Access denied"}, 403); return
             try:
+                if parse_qs(parsed.query).get("fresh"):
+                    _known_folders(refresh=True)
                 items = []
                 source_refs = []
                 _names = sorted(os.listdir(full))
@@ -8144,7 +8455,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                             source = _cache_owner(fp, st)
                             if source:
                                 source_refs.append(source)
-                        pi = _protect_info(fp, context)
+                        pi = _protect_info(fp, context, directory=isd)
                         items.append({"name": name, "is_dir": isd,
                                       "size": 0 if isd else st.st_size,
                                       "modified": st.st_mtime,
@@ -9011,7 +9322,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                 for rel, src, dst in pending:
                     try: _move_item(src, dst, owner)
                     except Exception as e:
-                        errors.append(rel); reasons[rel] = _move_reason(e); failed_run = True
+                        errors.append(rel); reasons[rel] = _move_reason(e, src); failed_run = True
                         break
                     else: done.append((rel, src, dst))
                 if failed_run:
@@ -9052,7 +9363,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                         _delete_for(full, owner)
                         deleted += 1
                     except Exception as e:
-                        errors.append(rel); reasons[rel] = _move_reason(e)
+                        errors.append(rel); reasons[rel] = _move_reason(e, full)
                 self.send_json({"success": True, "deleted": deleted, "errors": errors, "error_reasons": reasons})
             except Exception as e:
                 self.send_json({"error": _move_reason(e)}, 500)
@@ -9063,8 +9374,11 @@ class LeoHandler(BaseHTTPRequestHandler):
                 body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20))
                 data = json.loads(body.decode())
                 blocked = {}
+                t0 = time.monotonic()
                 for rel in [str(x) for x in (data.get("items") or [])][:500]:
-                    why = _block_reason(safe_path(rel, context), context, owner=self.client_address[0])
+                    target = safe_path(rel, context)
+                    why = _block_reason(target, context, owner=self.client_address[0], deep=time.monotonic() - t0 < 2.5)
+                    if not why and data.get("op") == "rename": why = _rename_lock(target)
                     if why: blocked[rel] = why
                 self.send_json({"blocked": blocked})
             except Exception as e:
@@ -9112,6 +9426,9 @@ class LeoHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": why}, 403); return
             if not _safe_parts(new_name) or os.path.basename(new_name) != new_name or not new_name:
                 self.send_json({"error": _name_problem(new_name)}, 400); return
+            lock = _rename_lock(full, new_name)
+            if lock:
+                self.send_json({"error": lock}, 409); return
             if not os.path.lexists(full):
                 self.send_json({"error": "Item not found (moved or deleted already)"}, 404); return
             new_full = os.path.join(os.path.dirname(full), new_name)
@@ -9120,7 +9437,7 @@ class LeoHandler(BaseHTTPRequestHandler):
             if not _shareable(new_full):
                 self.send_json({"error": "This name or type is not allowed here"}, 409); return
             try: _move_item(full, new_full, owner); self.send_json({"success": True})
-            except Exception as e: self.send_json({"error": _move_reason(e)}, 500)
+            except Exception as e: self.send_json({"error": _move_reason(e, full)}, 500)
             return
         self.send_json({"error": "Not found"}, 404)
 
@@ -9140,7 +9457,7 @@ class LeoHandler(BaseHTTPRequestHandler):
             try:
                 _delete_for(full, owner)
                 self.send_json({"success": True})
-            except Exception as e: self.send_json({"error": _move_reason(e)}, 500)
+            except Exception as e: self.send_json({"error": _move_reason(e, full)}, 500)
             return
         self.send_json({"error": "Not found"}, 404)
 
