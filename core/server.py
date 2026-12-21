@@ -901,7 +901,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, unquote, parse_qs, quote
 
-LEO_VERSION = "2.1"
+LEO_VERSION = "3.0"
 PORT = 8000
 _LOCAL_ONLY = False
 ROOT_FOLDER = "auto"

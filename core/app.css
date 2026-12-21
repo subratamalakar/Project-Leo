@@ -133,7 +133,9 @@ body {
   font-family: 'DM Mono', monospace;
   min-height: 38px;
   scrollbar-width: none;
-  position: relative
+  position: sticky;
+  top: 52px;
+  z-index: 190
 }
 
 .bread::-webkit-scrollbar {

@@ -60,7 +60,7 @@ $PyVer       = $PyFloor
 $PillowMajor = 12
 $PillowSpec  = 'Pillow>=12,<13'
 $FfmpegMin   = 5
-$LeoVersion  = '2.1'
+$LeoVersion  = '3.0'
 
 $Core       = $PSScriptRoot
 $RT         = Join-Path $Core 'runtime'

@@ -3850,13 +3850,24 @@ body.ap-open .ov-bg {
 
 .ap.lyr-on:not(.wide) .ap-listwrap {
   position: absolute;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: max(18px, calc((100% - 520px) / 2));
+  width: min(calc(100% - 36px), 520px);
   min-height: 0;
-  overflow: hidden;
-  content-visibility: hidden
+  overflow: hidden
+}
+
+.ap.lyr-int.lyr-on .ap-lyr {
+  transition: opacity .2s ease, transform .7s cubic-bezier(.22, 1, .36, 1), visibility 0s
 }
 
 @media (min-width: 600px) and (min-height: 700px) {
+  .ap.lyr-on:not(.wide) .ap-listwrap {
+    left: max(18px, calc((100% - 560px) / 2));
+    width: min(calc(100% - 36px), 560px)
+  }
+
   .ap:not(.wide) .ap-lyr {
     left: max(18px, calc((100% - 560px) / 2));
     width: min(calc(100% - 36px), 560px)
@@ -3976,7 +3987,10 @@ body.ap-open .ov-bg {
 .ap:not(.wide) .ap-album,
 .ap:not(.wide) .ap-seekrow,
 .ap:not(.wide) .ap-ctl,
-.ap:not(.wide) .ap-ctl2,
-.ap-chunk.hot {
+.ap:not(.wide) .ap-ctl2 {
   will-change: translate
+}
+
+.ap-eq {
+  transform-origin: 50% 100%
 }

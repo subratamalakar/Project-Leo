@@ -2193,10 +2193,10 @@ function lpOpen(nm, body) {
     _lpNavNext = d; openViewer(list[i], d);
   }
   function setVol(v) {
-    v = Math.max(0, Math.min(1, v)); vid.volume = v; uiMuted = v === 0; applyAud();
+    v = Math.max(0, Math.min(1, v)); vid.volume = v; uiMuted = v === 0; applyAud(); icons();
     try { localStorage.setItem("leo_vol", String(v)); } catch (e) { }
   }
-  function toggleMute() { if (isMuted()) { uiMuted = false; if (vid.volume === 0) vid.volume = 0.6; } else uiMuted = true; applyAud(); }
+  function toggleMute() { if (isMuted()) { uiMuted = false; if (vid.volume === 0) vid.volume = 0.6; } else uiMuted = true; applyAud(); icons(); }
   var wantRate = 1;
   function setSpeed(i) { i = Math.max(0, Math.min(LP_SPEEDS.length - 1, i)); wantRate = LP_SPEEDS[i]; vid.playbackRate = LP_SPEEDS[i]; flash("bi-speedometer2", LP_SPEEDS[i] + "x"); }
   on(vid, "ratechange", function () { if (vid.playbackRate !== wantRate) vid.playbackRate = wantRate; });
@@ -3803,14 +3803,14 @@ function apOpen(nm, body) {
   var artHoldT = 0, swapT = 0;
   var infoBox = titleEl.parentNode, infoAnim = null;
   var lyrBtn = q('[data-a="lyrics"]'), lyrEl = q(".ap-lyr"), lyrScroll = q(".ap-lscroll"), lyrLines = q(".ap-lines");
-  var LYR_MS = 700, LYR_EASE = "cubic-bezier(0.22, 1, 0.36, 1)", LYR_HOLD = 2500;
+  var LYR_MS = 700, LYR_EASE = "cubic-bezier(0.22, 1, 0.36, 1)", LYR_EASE_INT = "cubic-bezier(0.4, 0.1, 0.2, 1)", LYR_HOLD = 2500, lyrIntT = 0;
   var lyrAvail = false, lyrWant = false, lyrOn = false, lyrData = null, lyrPath = "", lyrRendered = "", lyrBusy = "", lyrReady = true;
   var lyrCache = {}, lyrTimes = [], lyrEls = [], lyrSync = false, lyrCur = -2, lyrRaf = 0, lyrTween = 0, lyrSelf = 0, lyrFreeAt = 0;
-  var lyrWd = {}, lyrBtnAnim = [], lyrCloseT = 0, lyrGate = 0, lyrRo = null, lyrFlip = [], lyrSavedTop = 0, lyrHoldT = 0, lyrSwapT = 0, lyrResumeT = 0, lyrSizeRaf = 0, lyrScrollAnim = null, lyrTouch = 0, lyrGeoDirty = true, lyrCh = 0, lyrMax = 0, lyrScrollD = 0, lyrScrollAnims = [], lyrChunks = [], lyrPrimeTok = 0, lyrWatchT = 0, lyrChkAt = 0, lyrTouchAt = 0, lyrHotChunk = [];
+  var lyrWd = {}, lyrBtnAnim = [], lyrCloseT = 0, lyrGate = 0, lyrRo = null, lyrFlip = [], lyrSavedTop = 0, lyrHoldT = 0, lyrSwapT = 0, lyrResumeT = 0, lyrSizeRaf = 0, lyrTouch = 0, lyrPrimeTok = 0, lyrChkAt = 0, lyrTouchAt = 0, lyrSetAt = 0, lyrRenderAt = 0;
   var lyrCanFlip = !!(window.CSS && CSS.supports && CSS.supports("translate", "1px 1px") && CSS.supports("scale", "1") && Element.prototype.animate);
   var lyrMotion = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : null;
   function lyrCalm() { return !!(lyrMotion && lyrMotion.matches); }
-  var lyrEase = (function (x1, y1, x2, y2) {
+  function lyrBez(x1, y1, x2, y2) {
     return function (x) {
       if (x <= 0) return 0;
       if (x >= 1) return 1;
@@ -3824,98 +3824,38 @@ function apOpen(nm, body) {
       t = Math.max(0, Math.min(1, t));
       return 3 * y1 * t * (1 - t) * (1 - t) + 3 * y2 * t * t * (1 - t) + t * t * t;
     };
-  })(0.22, 1, 0.36, 1);
+  }
+  var lyrEase = lyrBez(0.22, 1, 0.36, 1), lyrEaseInt = lyrBez(0.4, 0.1, 0.2, 1);
 
-  function lyrSetScroll(y) { lyrScroll.scrollTop = y; lyrSelf = lyrScroll.scrollTop; }
-  function lyrShift() {
-    if (!lyrScrollAnim) return 0;
-    try {
-      var p = lyrScrollAnim.effect.getComputedTiming().progress;
-      if (typeof p === "number") return lyrScrollD * (1 - p);
-    } catch (e) { }
-    try {
-      var t = getComputedStyle(lyrLines).translate;
-      if (!t || t === "none") return 0;
-      return parseFloat(t.split(/\s+/)[1]) || 0;
-    } catch (e) { return 0; }
-  }
+  function lyrSetScroll(y) { lyrScroll.scrollTop = y; lyrSelf = lyrScroll.scrollTop; lyrSetAt = performance.now(); }
   function lyrStopTween() {
-    clearTimeout(lyrWatchT);
     if (lyrTween) { cancelAnimationFrame(lyrTween); lyrTween = 0; }
-    var list = lyrScrollAnims;
-    lyrScrollAnims = []; lyrScrollAnim = null;
-    list.forEach(function (a) { try { a.cancel(); } catch (e) { } });
   }
-  function lyrSettle() {
-    var s = lyrShift();
+  function lyrTarget(el) {
+    var ch = lyrScroll.clientHeight, max = Math.max(0, lyrScroll.scrollHeight - ch);
+    return Math.max(0, Math.min(el.offsetTop + el.offsetHeight / 2 - ch * 0.38, max));
+  }
+  function lyrGoto(get, instant) {
     lyrStopTween();
-    if (s) lyrSetScroll(lyrScroll.scrollTop - s);
+    var from = lyrScroll.scrollTop, to = get();
+    if (instant || lyrCalm() || Math.abs(to - from) < 1) { lyrSetScroll(to); return; }
+    var t0 = 0;
+    var frame = function (t) {
+      if (!t0) t0 = t;
+      var p = Math.min(1, (t - t0) / LYR_MS);
+      lyrSetScroll(from + (get() - from) * lyrEase(p));
+      lyrTween = p < 1 ? requestAnimationFrame(frame) : 0;
+    };
+    lyrTween = requestAnimationFrame(frame);
   }
-  function lyrScrollTo(y, instant) {
-    var from = lyrScroll.scrollTop - lyrShift();
-    lyrStopTween();
-    var max = lyrGeoDirty ? Math.max(0, lyrScroll.scrollHeight - lyrScroll.clientHeight) : lyrMax;
-    y = Math.max(0, Math.min(y, max));
-    if (instant || lyrCalm() || Math.abs(y - from) < 1) { lyrSetScroll(y); return; }
-    if (!lyrCanFlip) {
-      lyrScroll.scrollTop = from;
-      var t0 = 0;
-      var frame = function (t) {
-        if (!t0) t0 = t;
-        var p = Math.min(1, (t - t0) / LYR_MS);
-        lyrSetScroll(from + (y - from) * lyrEase(p));
-        lyrTween = p < 1 ? requestAnimationFrame(frame) : 0;
-      };
-      lyrTween = requestAnimationFrame(frame);
-      return;
-    }
-    lyrSetScroll(y);
-    var d = lyrScroll.scrollTop - from, cap = lyrScroll.clientHeight * 0.9;
-    if (Math.abs(d) < 0.5) return;
-    if (Math.abs(d) > cap) d = d > 0 ? cap : -cap;
-    lyrScrollD = d;
-    var now = lyrScroll.scrollTop, start = now - d;
-    var pad = lyrScroll.clientHeight * 0.6, lo = Math.min(now, start) - pad, hi = Math.max(now, start) + lyrScroll.clientHeight + pad;
-    var frames = [{ translate: "0px " + d + "px" }, { translate: "0px 0px" }], opt = { duration: LYR_MS, easing: LYR_EASE };
-    lyrChunks.forEach(function (c) {
-      if (!lyrGeoDirty && c._gt !== undefined && (c._gb < lo || c._gt > hi)) return;
-      var an = c.animate(frames, opt);
-      lyrScrollAnims.push(an);
-      var done = function () {
-        var at = lyrScrollAnims.indexOf(an);
-        if (at >= 0) lyrScrollAnims.splice(at, 1);
-        lyrScrollAnim = lyrScrollAnims[0] || null;
-      };
-      an.onfinish = done; an.oncancel = done;
-    });
-    lyrScrollAnim = lyrScrollAnims[0] || null;
-    clearTimeout(lyrWatchT);
-    lyrWatchT = setTimeout(function () { if (lyrScrollAnims.length) lyrStopTween(); }, LYR_MS + 300);
-  }
+  function lyrScrollTo(y, instant) { lyrGoto(function () { return y; }, instant); }
   function lyrFree() {
     var now = performance.now();
     return (lyrTouch > 0 && now - lyrTouchAt < 8000) || (lyrFreeAt && now - lyrFreeAt < LYR_HOLD);
   }
-  function lyrGeo() {
-    var ch = lyrScroll.clientHeight;
-    if (!ch) return false;
-    lyrSettle();
-    var base = lyrLines.getBoundingClientRect().top, k, r;
-    lyrCh = ch;
-    lyrMax = Math.max(0, lyrLines.offsetHeight - ch);
-    for (k = 0; k < lyrEls.length; k++) { r = lyrEls[k].getBoundingClientRect(); lyrEls[k]._gy = r.top + r.height / 2 - base; }
-    for (k = 0; k < lyrChunks.length; k++) { r = lyrChunks[k].getBoundingClientRect(); lyrChunks[k]._gt = r.top - base; lyrChunks[k]._gb = r.bottom - base; }
-    lyrGeoDirty = false;
-    return true;
-  }
   function lyrFollow(el, instant) {
     if (!el || !lyrOn || (!instant && lyrFree())) return;
-    if (!lyrGeoDirty && el._gy !== undefined && (Math.abs(el.offsetTop + el.offsetHeight / 2 - el._gy) > 2 || Math.abs(lyrScroll.clientHeight - lyrCh) > 1)) lyrGeoDirty = true;
-    var y;
-    if ((lyrGeoDirty || instant) && lyrGeo()) y = el._gy - lyrCh * 0.38;
-    else if (!lyrGeoDirty && el._gy !== undefined) y = el._gy - lyrCh * 0.38;
-    else y = el.offsetTop + el.offsetHeight / 2 - lyrScroll.clientHeight * 0.38;
-    lyrScrollTo(y, instant);
+    lyrGoto(function () { return lyrTarget(el); }, instant);
   }
   function lyrFind(t) {
     var lo = 0, hi = lyrTimes.length - 1, r = -1;
@@ -3957,14 +3897,6 @@ function apOpen(nm, body) {
       el = lyrEls[want[k]];
       if (el && el.classList.contains("sync")) { el.classList.add("hot"); lyrHotIdx.push(want[k]); }
     }
-    var a = Math.max(0, Math.floor((i - 6) / 6)), b = Math.floor((i + 8) / 6), keep = [];
-    lyrHotChunk.forEach(function (n) {
-      if ((n < a || n > b) && lyrChunks[n]) lyrChunks[n].classList.remove("hot");
-    });
-    for (k = a; k <= b; k++) {
-      if (lyrChunks[k]) { lyrChunks[k].classList.add("hot"); keep.push(k); }
-    }
-    lyrHotChunk = keep;
   }
   function lyrRelease(el) {
     el.classList.remove("on");
@@ -3992,22 +3924,23 @@ function apOpen(nm, body) {
   }
   function lyrAlign(instant) {
     if (!lyrSync) return;
-    var i = lyrFind(musicTime() + 0.08);
+    var i = lyrFind(lyrClock() + 0.08);
     if (i !== lyrCur) { lyrSetActive(i, instant); return; }
     var el = lyrEls[i];
     if (el && !el.classList.contains("gap")) lyrFollow(el, instant);
     else if (i < 0) lyrScrollTo(0, instant);
   }
   function lyrVerify(now) {
-    if (now - lyrChkAt < 800) return;
+    if (now - lyrChkAt < 600) return;
     lyrChkAt = now;
-    if (lyrCur < 0 || lyrScrollAnim || lyrFree()) return;
+    if (lyrReady && lyrRendered === lyrPath && now - lyrRenderAt > 1500 && lyrLines.classList.contains("out")) lyrLines.classList.remove("out");
+    if (lyrCur < 0 || lyrTween || lyrFree()) return;
     var el = lyrEls[lyrCur];
     if (!el || el.classList.contains("gap")) return;
     var r = el.getBoundingClientRect(), s = lyrScroll.getBoundingClientRect();
     if (!s.height) return;
     var mid = r.top + r.height / 2 - s.top;
-    if (mid < s.height * 0.12 || mid > s.height * 0.72) { lyrGeoDirty = true; lyrFollow(el, true); }
+    if (mid < s.height * 0.12 || mid > s.height * 0.72) lyrFollow(el, true);
   }
   function lyrTick() {
     lyrRaf = 0;
@@ -4024,7 +3957,8 @@ function apOpen(nm, body) {
     if (!lyrData || !lyrReady || lyrRendered === lyrPath) return;
     lyrRendered = lyrPath;
     var d = lyrData, frag = document.createDocumentFragment();
-    lyrEls = []; lyrChunks = []; lyrTimes = []; lyrCur = -2; lyrSync = !!d.sync; lyrWd = {}; lyrHotIdx = []; lyrHotChunk = [];
+    lyrEls = []; lyrTimes = []; lyrCur = -2; lyrSync = !!d.sync; lyrWd = {}; lyrHotIdx = [];
+    lyrRenderAt = performance.now();
     if (d.err || !d.lines.length) {
       var msg = document.createElement("div");
       msg.className = "ap-lnote"; msg.textContent = d.err ? "Couldn't load lyrics" : "No lyrics found";
@@ -4035,7 +3969,6 @@ function apOpen(nm, body) {
         note.className = "ap-lnote"; note.textContent = "Lyrics \u00b7 not time-synced";
         frag.appendChild(note);
       }
-      var chunk = null, cn = 0;
       d.lines.forEach(function (row, i) {
         var tx = lyrSync ? row[1] : row, ex = lyrSync ? row[2] : null, el = document.createElement("div");
         el.className = "ap-ll" + (lyrSync ? " sync" : " plain") + (tx ? "" : " gap");
@@ -4064,9 +3997,7 @@ function apOpen(nm, body) {
         } else el.textContent = tx;
         if (lyrSync) { el.setAttribute("data-i", i); lyrTimes.push(row[0] / 1000); }
         lyrEls.push(el);
-        if (!chunk) { chunk = document.createElement("div"); chunk.className = "ap-chunk"; frag.appendChild(chunk); lyrChunks.push(chunk); cn = 0; }
-        chunk.appendChild(el);
-        if (++cn >= 6) chunk = null;
+        frag.appendChild(el);
       });
     }
     if (!lyrLines.classList.contains("out")) {
@@ -4074,7 +4005,6 @@ function apOpen(nm, body) {
     }
     lyrLines.textContent = "";
     lyrLines.classList.toggle("plain", !lyrSync);
-    lyrGeoDirty = true;
     lyrLines.appendChild(frag);
     lyrStopTween();
     lyrSetScroll(0);
@@ -4224,11 +4154,10 @@ function apOpen(nm, body) {
         if (out.sh && out.sh !== "none") out.sh = lyrScalePx(out.sh, k);
         var eq = it.el.querySelector(".ap-eq");
         if (eq) {
-          var ecs = getComputedStyle(eq), bar = eq.firstElementChild, bcs = bar ? getComputedStyle(bar) : null;
+          var er = eq.getBoundingClientRect(), bar = eq.firstElementChild, bcs = bar ? getComputedStyle(bar) : null, brc = bar ? bar.getBoundingClientRect() : null;
           out.eq = {
-            bottom: (parseFloat(ecs.bottom) || 0) * k, height: (parseFloat(ecs.height) || 0) * k,
-            gap: (parseFloat(ecs.columnGap) || 0) * k,
-            bw: bcs ? (parseFloat(bcs.width) || 0) * k : 0, br: bcs ? (parseFloat(bcs.borderTopLeftRadius) || 0) * k : 0
+            bottom: (r.bottom - er.bottom) / sc, height: er.height / sc, gap: 0,
+            bw: brc ? brc.width / sc : 0, br: bcs ? (parseFloat(bcs.borderTopLeftRadius) || 0) * k : 0
           };
         }
       }
@@ -4244,8 +4173,8 @@ function apOpen(nm, body) {
     var done = function () { var at = lyrFlip.indexOf(an); if (at >= 0) lyrFlip.splice(at, 1); };
     an.onfinish = done; an.oncancel = done;
   }
-  function lyrPlay(items, first, last) {
-    var opt = { duration: LYR_MS, easing: LYR_EASE };
+  function lyrPlay(items, first, last, inter) {
+    var ez = inter ? lyrEaseInt : lyrEase, opt = { duration: LYR_MS, easing: inter ? LYR_EASE_INT : LYR_EASE };
     items.forEach(function (it, k) {
       var a = first[k], b = last[k], f0, f1;
       if (!a || !b) return;
@@ -4257,17 +4186,22 @@ function apOpen(nm, body) {
         f1 = { translate: "0px 0px", scale: "1" };
         var g0 = { borderRadius: (a.vr / s) + "px" }, g1 = { borderRadius: b.r + "px" };
         lyrTrack(it.el.animate([g0, g1], opt));
-        if (a.eq && b.eq) {
+        if (a.eq && b.eq && a.eq.height > 0 && b.eq.height > 0) {
           var eq = it.el.querySelector(".ap-eq");
           if (eq) {
-            lyrTrack(eq.animate([
-              { bottom: (a.eq.bottom / s) + "px", height: (a.eq.height / s) + "px", gap: (a.eq.gap / s) + "px" },
-              { bottom: b.eq.bottom + "px", height: b.eq.height + "px", gap: b.eq.gap + "px" }], opt));
-            Array.prototype.forEach.call(eq.children, function (bar) {
-              lyrTrack(bar.animate([
-                { width: (a.eq.bw / s) + "px", borderRadius: (a.eq.br / s) + "px" },
-                { width: b.eq.bw + "px", borderRadius: b.eq.br + "px" }], opt));
-            });
+            var fr = [], N = 24, n, t, p, S, hv, bv, wv;
+            for (n = 0; n <= N; n++) {
+              t = n / N; p = ez(t);
+              S = s + (1 - s) * p;
+              hv = a.eq.height + (b.eq.height - a.eq.height) * p;
+              bv = a.eq.bottom + (b.eq.bottom - a.eq.bottom) * p;
+              wv = b.eq.bw > 0 ? (a.eq.bw + (b.eq.bw - a.eq.bw) * p) / b.eq.bw : hv / b.eq.height;
+              fr.push({
+                translate: "0px " + (b.eq.bottom - bv / S) + "px",
+                scale: (wv / S) + " " + (hv / b.eq.height / S)
+              });
+            }
+            lyrTrack(eq.animate(fr, { duration: LYR_MS, easing: "linear" }));
           }
         }
       } else {
@@ -4294,7 +4228,6 @@ function apOpen(nm, body) {
     ["top", "left", "width", "height"].forEach(function (p) { lyrEl.style.removeProperty(p); });
   }
   function lyrLayout(want) {
-    lyrGeoDirty = true;
     var mobile = !root.classList.contains("wide");
     if (!mobile) {
       lyrReleasePanel();
@@ -4302,9 +4235,12 @@ function apOpen(nm, body) {
       if (want) lyrAlign(true);
       return;
     }
-    var flip = lyrCanFlip && !lyrCalm(), items = null, first = null;
+    var flip = lyrCanFlip && !lyrCalm(), items = null, first = null, inter = lyrFlip.length > 0;
     if (flip) { items = lyrTargets(); first = lyrMeasure(items); }
     lyrCancelFlip();
+    clearTimeout(lyrIntT);
+    root.classList.toggle("lyr-int", flip && inter);
+    if (flip && inter) lyrIntT = setTimeout(function () { root.classList.remove("lyr-int"); }, LYR_MS + 100);
     if (flip) artEl.style.transition = "none";
     if (want) { lyrReleasePanel(); lyrSavedTop = scroller.scrollTop; }
     else lyrHoldPanel();
@@ -4314,7 +4250,7 @@ function apOpen(nm, body) {
     if (flip) {
       var last = lyrMeasure(items);
       artEl.style.transition = "";
-      lyrPlay(items, first, last);
+      lyrPlay(items, first, last, inter);
     }
   }
 
@@ -4332,7 +4268,7 @@ function apOpen(nm, body) {
     lyrAlign(false);
   }
   function lyrUser() {
-    lyrSettle();
+    lyrStopTween();
     lyrFreeAt = performance.now();
     lyrArm();
   }
@@ -4349,6 +4285,7 @@ function apOpen(nm, body) {
   on(lyrScroll, "touchcancel", lyrTouchEnd, { passive: true });
   on(lyrScroll, "pointerdown", function (e) { if (e.pointerType !== "touch") lyrUser(); }, { passive: true });
   on(lyrScroll, "scroll", function () {
+    if (lyrTween || performance.now() - lyrSetAt < 200) return;
     if (Math.abs(lyrScroll.scrollTop - lyrSelf) > 1.5) lyrUser();
   }, { passive: true });
   on(lyrLines, "click", function (e) {
@@ -4357,7 +4294,7 @@ function apOpen(nm, body) {
     var i = parseInt(el.getAttribute("data-i"), 10);
     if (!(i >= 0) || lyrTimes[i] === undefined) return;
     lyrFreeAt = 0; lyrTouch = 0; clearTimeout(lyrResumeT);
-    lyrSettle();
+    lyrStopTween();
     musicSeek(lyrTimes[i]);
     lyrSetActive(i, false);
     lyrKick();
@@ -4367,12 +4304,11 @@ function apOpen(nm, body) {
   if (window.ResizeObserver) {
     try {
       lyrRo = new ResizeObserver(function () {
-        lyrGeoDirty = true;
         if (lyrSizeRaf) return;
         lyrSizeRaf = requestAnimationFrame(function () {
           lyrSizeRaf = 0;
           if (!lyrOn || !lyrEl.clientHeight) return;
-          if (lyrSync && lyrCur >= 0 && !lyrFree()) lyrFollow(lyrEls[lyrCur], true);
+          if (lyrSync && lyrCur >= 0 && !lyrFlip.length && !lyrFree()) lyrFollow(lyrEls[lyrCur], true);
         });
       });
       lyrRo.observe(lyrEl);
@@ -4380,7 +4316,7 @@ function apOpen(nm, body) {
     } catch (e) { }
   }
   function lyrDestroy() {
-    lyrStopTween(); lyrCancelFlip();
+    lyrStopTween(); lyrCancelFlip(); clearTimeout(lyrIntT);
     if (lyrRo) lyrRo.disconnect();
     if (lyrRaf) cancelAnimationFrame(lyrRaf);
     if (lyrSizeRaf) cancelAnimationFrame(lyrSizeRaf);
