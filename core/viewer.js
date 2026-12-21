@@ -45,16 +45,19 @@ function vwErr(el, title, msg) {
   gid("viewer").classList.remove("idle");
 }
 function vwSizeClasses(root, cb) {
-  var lastW = -1;
+  var lastW = -1, maxH = 0, coarse = !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
   function f() {
     var w = root.clientWidth, h = root.clientHeight;
+    if (w !== lastW) maxH = 0;
+    if (h > maxH) maxH = h;
+    var eh = coarse ? maxH : h;
     root.classList.toggle("sm", w < 600);
     root.classList.toggle("xs", w < 400);
     root.classList.toggle("xxs", w < 340);
     var ae = document.activeElement, typing = lastW === w && ae && ae.tagName === "INPUT" && root.contains(ae) && (ae.type === "search" || ae.type === "text");
     if (!typing) {
-      root.classList.toggle("short", h < 430);
-      root.classList.toggle("wide", w >= 820 && h >= 440);
+      root.classList.toggle("short", eh < 430);
+      root.classList.toggle("wide", w >= 820 && eh >= 440);
     }
     lastW = w;
     if (cb) cb(w, h);
@@ -173,6 +176,7 @@ function openViewer(nm, dir, popRestoredTrack) {
   var viewer = gid("viewer"), body = gid("vbody");
   var wasOpen = viewer.classList.contains("show");
   if (!wasOpen) _vwY = window.pageYOffset || 0;
+  if (typeof thHold === "function") thHold(true);
   var mine = ++_vsw;
   var animate = !!(wasOpen && body.firstChild && body.animate);
   if (!animate) { body.style.opacity = ""; body.style.willChange = ""; }
@@ -274,6 +278,7 @@ function closeViewer(fromPop) {
   if (vwFsEl()) { try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) { } }
   try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { }
   viewer.classList.remove("show");
+  if (typeof thHold === "function") thHold(false);
   gid("vbody").style.opacity = ""; gid("vbody").style.willChange = "";
   tcSync();
   document.body.style.overflow = "";
@@ -283,7 +288,7 @@ function closeViewer(fromPop) {
   if (wasOpen && fromPop !== true && history.state && history.state.viewer) { _viewerPop = true; history.back(); }
 }
 document.addEventListener("keydown", function (e) {
-  if (e.key === "Escape" && gid("viewer").classList.contains("show") && !vwFsEl()) closeViewer();
+  if (e.key === "Escape" && gid("viewer").classList.contains("show") && !vwFsEl() && !_propHist) closeViewer();
 });
 
 var LP_SUB_DEF = { size: 100, color: "#ffffff", bg: "dim", bgc: "#000000", edge: "shadow", font: "syne", pos: 6, delay: 0 };
@@ -2188,10 +2193,10 @@ function lpOpen(nm, body) {
     _lpNavNext = d; openViewer(list[i], d);
   }
   function setVol(v) {
-    v = Math.max(0, Math.min(1, v)); vid.volume = v; uiMuted = v === 0; applyAud();
+    v = Math.max(0, Math.min(1, v)); vid.volume = v; uiMuted = v === 0; applyAud(); icons();
     try { localStorage.setItem("leo_vol", String(v)); } catch (e) { }
   }
-  function toggleMute() { if (isMuted()) { uiMuted = false; if (vid.volume === 0) vid.volume = 0.6; } else uiMuted = true; applyAud(); }
+  function toggleMute() { if (isMuted()) { uiMuted = false; if (vid.volume === 0) vid.volume = 0.6; } else uiMuted = true; applyAud(); icons(); }
   var wantRate = 1;
   function setSpeed(i) { i = Math.max(0, Math.min(LP_SPEEDS.length - 1, i)); wantRate = LP_SPEEDS[i]; vid.playbackRate = LP_SPEEDS[i]; flash("bi-speedometer2", LP_SPEEDS[i] + "x"); }
   on(vid, "ratechange", function () { if (vid.playbackRate !== wantRate) vid.playbackRate = wantRate; });
@@ -2452,9 +2457,12 @@ function pvOpen(nm, body) {
     '<span class="fbar-sep"></span>' +
     '<button class="lp-b" data-a="fit" title="Fit / actual size (0 / 1)"><i class="bi bi-arrows-angle-expand"></i></button>' +
     '<button class="lp-b" data-a="rot" title="Rotate (R)"><i class="bi bi-arrow-clockwise"></i></button>' +
+    '<button class="lp-b" data-a="props" title="Properties (I)"><i class="bi bi-info-circle"></i></button>' +
     '<button class="lp-b" data-a="fs" title="Fullscreen (F)"><i class="bi bi-fullscreen"></i></button>' +
     '</div>';
   body.appendChild(root);
+  var props = gid("propov"), propsHome = props.parentNode, propsNext = props.nextSibling;
+  viewer.appendChild(props);
 
   function q(s) { return root.querySelector(s); }
   var stage = q(".pv-stage"), img = q(".pv-img"), spin = q(".lp-spin"), err = q(".lp-err");
@@ -2465,7 +2473,7 @@ function pvOpen(nm, body) {
   if (list.indexOf(nm) < 0) list.unshift(nm);
   var idx = Math.max(0, list.indexOf(nm));
   var st = { s: 1, tx: 0, ty: 0, rot: 0, nw: 0, nh: 0, fit: 1, dragX: 0, k: 1, preview: false };
-  var ctrl = null, blobUrl = "", fullTimer = 0, fullBusy = false, prevW = 1600, spinT = 0, outAnim = null, goDir = 0, outUntil = 0, pld = lpLoader(spin);
+  var ctrl = null, blobUrl = "", prevW = 1600, spinT = 0, outAnim = null, goDir = 0, outUntil = 0, pld = lpLoader(spin);
   var cw = 0, ch = 0, loadSeq = 0, tapT = 0, lastTap = 0, lastTapPos = { x: 0, y: 0 };
 
   function measure() { cw = stage.clientWidth; ch = stage.clientHeight; }
@@ -2483,18 +2491,28 @@ function pvOpen(nm, body) {
     st.tx = Math.max(-mx, Math.min(mx, st.tx));
     st.ty = Math.max(-my, Math.min(my, st.ty));
   }
-  var applyRaf = 0, applyAnim = false, lastPct = -1;
+  var applyRaf = 0, applyAnim = false, lastPct = -1, lastTr = "", wcT = 0, lblT = 0;
+  function setLbl() {
+    lblT = 0;
+    var pct = Math.round(st.s * 100);
+    if (pct !== lastPct) { lastPct = pct; zoomLbl.textContent = pct + "%"; }
+  }
+  function boost() {
+    if (img.style.willChange !== "transform") img.style.willChange = "transform";
+    clearTimeout(wcT);
+    wcT = setTimeout(function () { img.style.willChange = ""; }, 1200);
+  }
   function flushApply() {
     applyRaf = 0;
     if (destroyed) return;
-    img.style.transition = applyAnim ? "transform .22s cubic-bezier(.2,.8,.2,1)" : "none";
+    var tr = applyAnim ? "transform .22s cubic-bezier(.2,.8,.2,1)" : "none";
+    if (tr !== lastTr) { lastTr = tr; img.style.transition = tr; }
     img.style.transform = "translate(" + (st.tx + st.dragX) + "px," + st.ty + "px) rotate(" + st.rot + "deg) scale(" + (st.s / st.k) + ")";
-    var pct = Math.round(st.s * 100);
-    if (pct !== lastPct) { lastPct = pct; zoomLbl.textContent = pct + "%"; }
-    if (st.preview) maybeFull();
+    if (!lblT) lblT = setTimeout(setLbl, 90);
   }
   function apply(anim) {
     applyAnim = anim;
+    boost();
     if (!applyRaf) applyRaf = requestAnimationFrame(flushApply);
   }
   function zoomAt(ns, px, py, anim) {
@@ -2535,16 +2553,16 @@ function pvOpen(nm, body) {
       } catch (e) { }
     }
     var mySeq = loadSeq;
-    prefetchFull();
     var nbGo = function () {
       if (destroyed || mySeq !== loadSeq || nbGo.d) return;
       nbGo.d = 1;
       [idx - 1, idx + 1].forEach(function (j) {
-        if (j >= 0 && j < list.length && canPreview(list[j])) apiFetch(previewUrl(cur ? cur + "/" + list[j] : list[j]), { headers: leoAnalyzer.previewHeaders() }).then(function (r) { return r.blob(); }).catch(function () { });
+        if (j >= 0 && j < list.length && canPreview(list[j])) apiFetch(previewUrl(cur ? cur + "/" + list[j] : list[j]), { headers: leoAnalyzer.previewHeaders(), priority: "low", signal: ctrl ? ctrl.signal : undefined }).then(function (r) { return r.blob(); }).catch(function () { });
       });
     };
     nbFn = nbGo;
-    setTimeout(nbGo, st.preview ? 8000 : 350);
+    if (st.preview) startFull();
+    else setTimeout(nbGo, 350);
   }
   var fullJob = null, nbFn = null, hdEl = q(".pv-hd");
   function hdShow(on, pct) {
@@ -2554,42 +2572,67 @@ function pvOpen(nm, body) {
   }
   function dropFullPre() {
     var j = fullJob; fullJob = null; hdShow(false);
-    if (j) { j.dead = true; try { if (j.ctl) j.ctl.abort(); } catch (e) { } if (j.url && j.url !== img.getAttribute("src")) { try { URL.revokeObjectURL(j.url); } catch (e) { } } }
+    if (j) {
+      j.dead = true;
+      try { if (j.ctl) j.ctl.abort(); } catch (e) { }
+      var cur_ = img.getAttribute("src");
+      if (j.url && j.url !== cur_) { try { URL.revokeObjectURL(j.url); } catch (e) { } }
+    }
+  }
+  function applyNow() {
+    if (applyRaf) { cancelAnimationFrame(applyRaf); applyRaf = 0; }
+    applyAnim = false;
+    flushApply();
   }
   function swapFull(job) {
     if (job.swapped || job.dead || destroyed || job.seq !== loadSeq || !job.url) return;
     job.swapped = true;
     var im = new Image(), go_ = function () {
       if (job.dead || destroyed || job.seq !== loadSeq) return;
-      img.onload = null; img.src = job.url;
+      var preview = blobUrl; blobUrl = job.url; job.url = "";
+      img.onload = null; img.onerror = null; img.src = blobUrl;
       st.preview = false; hdShow(false);
+      sizeImg(st.nw, st.nh, st.k);
+      calcFit();
+      applyNow();
+      if (preview) URL.revokeObjectURL(preview);
+      if (nbFn) nbFn();
+    };
+    var fired = false;
+    function once() { if (fired) return; fired = true; go_(); }
+    im.onload = function () { if (!im.decode) once(); };
+    im.onerror = function () {
+      if (job.dead || fullJob !== job) return;
+      URL.revokeObjectURL(job.url); job.url = "";
+      hdShow(false);
     };
     im.src = job.url;
-    if (im.decode) im.decode().then(go_, go_); else im.onload = go_;
+    if (im.decode) im.decode().then(once, function () { if (im.complete && im.naturalWidth) once(); });
   }
-  function startFull(urgent) {
+  function startFull() {
     if (fullJob || !st.preview || destroyed) return fullJob;
-    var job = fullJob = { seq: loadSeq, ctl: window.AbortController ? new AbortController() : null, pct: 0, url: "", done: false, wanted: false };
-    var opts = job.ctl ? { signal: job.ctl.signal } : {};
-    if (!urgent) opts.priority = "low";
-    apiFetch(directUrl(vPath), opts).then(function (r) {
-      if (!r.ok) throw new Error("full");
-      return lpReadBlob(r, function (p) { job.pct = p; if (job.wanted && !job.dead) hdShow(true, p); });
-    }).then(function (b) {
-      if (job.dead || fullJob !== job) return;
-      job.url = URL.createObjectURL(b); job.done = true;
-      swapFull(job);
-      if (nbFn) nbFn();
-    }).catch(function () { if (fullJob === job) { fullJob = null; hdShow(false); } if (nbFn) nbFn(); });
+    var job = fullJob = { seq: loadSeq, ctl: ctrl, url: "", tries: 0 };
+    var path = vPath, lastPct = -1;
+    function progress(pct) {
+      if (!job.dead && pct !== lastPct) { lastPct = pct; hdShow(true, pct); }
+    }
+    function run() {
+      if (job.dead || destroyed || job.seq !== loadSeq) return;
+      progress(0);
+      apiFetch(directUrl(path), { priority: "high", signal: ctrl ? ctrl.signal : undefined })
+        .then(function (r) { if (!r.ok) throw new Error("full"); return lpReadBlob(r, progress); })
+        .then(function (blob) {
+          if (job.dead || fullJob !== job) return;
+          job.url = URL.createObjectURL(blob);
+          swapFull(job);
+        }).catch(function (e) {
+          if (job.dead || fullJob !== job || (e && e.name === "AbortError")) return;
+          if (++job.tries <= 3) { setTimeout(run, 1200 * job.tries); return; }
+          fullJob = null; hdShow(false);
+        });
+    }
+    run();
     return job;
-  }
-  function prefetchFull() { if (st.preview) startFull(true); }
-  function maybeFull(force) {
-    if (!st.preview) return;
-    if (!force && st.s * (window.devicePixelRatio || 1) <= st.k * 0.55) return;
-    var job = startFull(true); if (!job) return;
-    job.wanted = true;
-    if (job.done) swapFull(job); else hdShow(true, job.pct);
   }
   function swapTo(u, my, cb, bad) {
     function put() {
@@ -2614,7 +2657,7 @@ function pvOpen(nm, body) {
     labels();
     var my = ++loadSeq;
     if (ctrl) { try { ctrl.abort(); } catch (e) { } ctrl = null; }
-    clearTimeout(fullTimer); fullBusy = false; dropFullPre(); revoke();
+    dropFullPre(); revoke();
     clearTimeout(spinT); spin.classList.remove("show"); pld.stop(); pld.start();
     spinT = setTimeout(function () { if (!destroyed && my === loadSeq) spin.classList.add("show"); }, 200);
     err.classList.remove("show");
@@ -2644,7 +2687,7 @@ function pvOpen(nm, body) {
     }
     function viaDirect(plain) {
       if (plain || !window.fetch) { showBlobLike(directUrl(vPath), false); return; }
-      apiFetch(directUrl(vPath), ctrl ? { signal: ctrl.signal } : {})
+      apiFetch(directUrl(vPath), { priority: "high", signal: ctrl ? ctrl.signal : undefined })
         .then(function (r) { if (!r.ok) throw new Error("load"); return lpReadBlob(r, setPct); })
         .then(function (b) {
           if (my !== loadSeq || destroyed) return;
@@ -2656,7 +2699,7 @@ function pvOpen(nm, body) {
     measure();
     var want = Math.max(cw, ch) * Math.min(window.devicePixelRatio || 1, 2);
     prevW = Math.max(1024, Math.min(2048, Math.ceil(want / 256) * 256));
-    apiFetch(previewUrl(vPath), ctrl ? { signal: ctrl.signal } : {})
+    apiFetch(previewUrl(vPath), { priority: "high", signal: ctrl ? ctrl.signal : undefined })
       .then(function (r) {
         if (!r.ok) throw new Error("no preview");
         var ow = parseInt(r.headers.get("X-Orig-Width"), 10), oh = parseInt(r.headers.get("X-Orig-Height"), 10);
@@ -2668,7 +2711,7 @@ function pvOpen(nm, body) {
         swapTo(blobUrl, my, function () {
           var nw = img.naturalWidth, nh = img.naturalHeight;
           var ow = o.ow > 0 ? o.ow : nw, oh = o.oh > 0 ? o.oh : nh;
-          st.preview = ow > nw * 1.05;
+          st.preview = ow > nw || oh > nh;
           sizeImg(ow, oh, st.preview ? nw / ow : 1);
           ready();
         }, function () { viaDirect(true); });
@@ -2783,6 +2826,7 @@ function pvOpen(nm, body) {
     else if (a === "out") zoomAt(st.s / 1.35, 0, 0, true);
     else if (a === "fit") actualOrFit();
     else if (a === "rot") rotate();
+    else if (a === "props") showProps([vPath]);
     else if (a === "fs") vwToggleFs();
     b.blur();
   });
@@ -2791,7 +2835,7 @@ function pvOpen(nm, body) {
     setTimeout(onResize, 60);
   });
   on(document, "keydown", function (e) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (_propHist || e.ctrlKey || e.metaKey || e.altKey) return;
     var k = e.key, h = true;
     if (k === "ArrowLeft") go(-1);
     else if (k === "ArrowRight") go(1);
@@ -2801,6 +2845,7 @@ function pvOpen(nm, body) {
     else if (k === "1") actualOrFit();
     else if (k === "r" || k === "R") rotate();
     else if (k === "f" || k === "F") vwToggleFs();
+    else if (k === "i" || k === "I") showProps([vPath]);
     else if (k === "Home") go(-idx);
     else if (k === "End") go(list.length - 1 - idx);
     else h = false;
@@ -2833,8 +2878,9 @@ function pvOpen(nm, body) {
   };
 
   return function destroy() {
+    propsHome.insertBefore(props, propsNext);
     destroyed = true; loadSeq++; pld.stop();
-    clearTimeout(tapT); clearTimeout(fullTimer);
+    clearTimeout(tapT); clearTimeout(wcT); clearTimeout(lblT);
     if (applyRaf) cancelAnimationFrame(applyRaf);
     if (ctrl) { try { ctrl.abort(); } catch (e) { } }
     vwOff(listeners); offSize();
@@ -3376,6 +3422,7 @@ function apOpen(nm, body) {
     '<div class="lp-volpop"><input class="lp-vol ap-vol" type="range" min="0" max="1" step="0.02" value="1" aria-label="Volume"></div></span>' +
     '<button class="lp-b lp-txt" data-a="speed" title="Speed">1x</button>' +
     '<button class="lp-b" data-a="props" title="Properties"><i class="bi bi-info-circle"></i></button>' +
+    '<button class="lp-b ap-lbtn" data-a="lyrics" title="Lyrics (L)" aria-label="Lyrics" aria-pressed="false" tabindex="-1"><i class="bi bi-music-note-list"></i></button>' +
     '<button class="lp-b ap-sbtn" data-a="search" title="Search songs ( / )"><i class="bi bi-search"></i></button></div>' +
     '</div>' +
     '<div class="ap-listwrap">' +
@@ -3385,7 +3432,9 @@ function apOpen(nm, body) {
     '<button class="ap-sclr" type="button" title="Clear"><i class="bi bi-x-lg"></i></button></label></div></div></div>' +
     '<div class="ap-list"></div>' +
     '<div class="ap-empty"><i class="bi bi-search"></i>No songs match your search</div>' +
-    '</div></div>' +
+    '</div>' +
+    '<div class="ap-lyr" aria-hidden="true"><div class="ap-lscroll"><div class="ap-lines"></div></div></div>' +
+    '</div>' +
     '<div class="ap-topwrap"><button class="ap-top" title="Back to top" aria-label="Back to top"><i class="bi bi-arrow-up"></i></button></div>' +
     '<audio preload="auto"></audio>';
   body.appendChild(root);
@@ -3575,15 +3624,34 @@ function apOpen(nm, body) {
     q(".ap-cur").textContent = lpFmt(t); q(".ap-tot").textContent = d ? lpFmt(d) : "--:--";
     var pct = d ? Math.max(0, Math.min(100, t / d * 100)) : 0;
     prog.style.width = pct + "%"; knob.style.left = pct + "%";
-    var be = 0, b = au.buffered, ct = au.currentTime;
-    for (var i = 0; i < b.length; i++) if (b.start(i) <= ct + 0.5 && b.end(i) >= ct) be = musicBase + b.end(i);
-    buf.style.width = (d ? Math.min(100, be / d * 100) : 0) + "%";
+    var be = 0, bs = 0, b = au.buffered, ct = au.currentTime, dl = ct - advT;
+    if (dl > 0 && dl < 1.2 && !au.paused && !au.seeking) advAt = Date.now();
+    advT = ct;
+    for (var i = 0; i < b.length; i++) if (b.start(i) <= ct + 0.5 && b.end(i) >= ct) { bs = musicBase + b.start(i); be = musicBase + b.end(i); }
+    var bl = d ? Math.min(100, bs / d * 100) : 0;
+    buf.style.left = bl + "%";
+    buf.style.width = (d ? Math.max(0, Math.min(100, be / d * 100) - bl) : 0) + "%";
     seek.classList.toggle("off", !d);
+  }
+  var busySince = 0, busyT = 0, advAt = 0, advT = -1;
+  function bufSettled() {
+    var tm = au.currentTime, b = au.buffered, d = au.duration, i;
+    for (i = 0; i < b.length; i++) {
+      if (b.start(i) <= tm + 0.05 && b.end(i) > tm) return b.end(i) - tm > 0.4 || (isFinite(d) && b.end(i) >= d - 0.35);
+    }
+    return false;
   }
   function loadSync() {
     var hasSrc = !!au.getAttribute("src");
+    var rolling = !au.paused && !au.seeking && Date.now() - advAt < 500;
+    if (pend && rolling) pend = false;
     if (pend && (au.error || blocked || (hasSrc && (au.readyState >= 3 || (au.paused && au.networkState !== 2))))) pend = false;
-    var busy = pend || (hasSrc && !au.error && au.readyState < 3 && (!au.paused || au.networkState === 2));
+    var soft = hasSrc && !au.error && au.readyState < 3 && (!au.paused || au.networkState === 2) && !bufSettled() && !rolling;
+    var want = pend || soft, nowMs = Date.now();
+    if (!want) busySince = 0; else if (!busySince) busySince = nowMs;
+    var busy = want && (pend || nowMs - busySince >= 220);
+    clearTimeout(busyT);
+    if (want && !busy) busyT = setTimeout(function () { if (!destroyed) loadSync(); }, 240);
     var pb = q(".lp-play");
     var was = pb.classList.contains("ld");
     if (was && !busy) {
@@ -3730,9 +3798,530 @@ function apOpen(nm, body) {
     artEl.style.transition = "box-shadow .55s"; artEl.style.transform = "none"; clearTimeout(artHoldT);
     artHoldT = setTimeout(function () { artEl.style.removeProperty("transition"); artEl.style.removeProperty("transform"); }, 1500);
     main.classList.remove("swap"); void main.offsetWidth; main.classList.add("swap");
+    clearTimeout(swapT); swapT = setTimeout(function () { main.classList.remove("swap"); }, 1100);
   }
-  var artHoldT = 0;
+  var artHoldT = 0, swapT = 0;
   var infoBox = titleEl.parentNode, infoAnim = null;
+  var lyrBtn = q('[data-a="lyrics"]'), lyrEl = q(".ap-lyr"), lyrScroll = q(".ap-lscroll"), lyrLines = q(".ap-lines");
+  var LYR_MS = 700, LYR_EASE = "cubic-bezier(0.22, 1, 0.36, 1)", LYR_EASE_INT = "cubic-bezier(0.4, 0.1, 0.2, 1)", LYR_HOLD = 2500, lyrIntT = 0;
+  var lyrAvail = false, lyrWant = false, lyrOn = false, lyrData = null, lyrPath = "", lyrRendered = "", lyrBusy = "", lyrReady = true;
+  var lyrCache = {}, lyrTimes = [], lyrEls = [], lyrSync = false, lyrCur = -2, lyrRaf = 0, lyrTween = 0, lyrSelf = 0, lyrFreeAt = 0;
+  var lyrWd = {}, lyrBtnAnim = [], lyrCloseT = 0, lyrGate = 0, lyrRo = null, lyrFlip = [], lyrSavedTop = 0, lyrHoldT = 0, lyrSwapT = 0, lyrResumeT = 0, lyrSizeRaf = 0, lyrTouch = 0, lyrPrimeTok = 0, lyrChkAt = 0, lyrTouchAt = 0, lyrSetAt = 0, lyrRenderAt = 0;
+  var lyrCanFlip = !!(window.CSS && CSS.supports && CSS.supports("translate", "1px 1px") && CSS.supports("scale", "1") && Element.prototype.animate);
+  var lyrMotion = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+  function lyrCalm() { return !!(lyrMotion && lyrMotion.matches); }
+  function lyrBez(x1, y1, x2, y2) {
+    return function (x) {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      var t = x, i, cx, dx;
+      for (i = 0; i < 8; i++) {
+        cx = 3 * x1 * t * (1 - t) * (1 - t) + 3 * x2 * t * t * (1 - t) + t * t * t - x;
+        dx = 3 * x1 * (1 - t) * (1 - t) + 6 * (x2 - x1) * t * (1 - t) + 3 * (1 - x2) * t * t;
+        if (Math.abs(cx) < 1e-5 || Math.abs(dx) < 1e-6) break;
+        t -= cx / dx;
+      }
+      t = Math.max(0, Math.min(1, t));
+      return 3 * y1 * t * (1 - t) * (1 - t) + 3 * y2 * t * t * (1 - t) + t * t * t;
+    };
+  }
+  var lyrEase = lyrBez(0.22, 1, 0.36, 1), lyrEaseInt = lyrBez(0.4, 0.1, 0.2, 1);
+
+  function lyrSetScroll(y) { lyrScroll.scrollTop = y; lyrSelf = lyrScroll.scrollTop; lyrSetAt = performance.now(); }
+  function lyrStopTween() {
+    if (lyrTween) { cancelAnimationFrame(lyrTween); lyrTween = 0; }
+  }
+  function lyrTarget(el) {
+    var ch = lyrScroll.clientHeight, max = Math.max(0, lyrScroll.scrollHeight - ch);
+    return Math.max(0, Math.min(el.offsetTop + el.offsetHeight / 2 - ch * 0.38, max));
+  }
+  function lyrGoto(get, instant) {
+    lyrStopTween();
+    var from = lyrScroll.scrollTop, to = get();
+    if (instant || lyrCalm() || Math.abs(to - from) < 1) { lyrSetScroll(to); return; }
+    var t0 = 0;
+    var frame = function (t) {
+      if (!t0) t0 = t;
+      var p = Math.min(1, (t - t0) / LYR_MS);
+      lyrSetScroll(from + (get() - from) * lyrEase(p));
+      lyrTween = p < 1 ? requestAnimationFrame(frame) : 0;
+    };
+    lyrTween = requestAnimationFrame(frame);
+  }
+  function lyrScrollTo(y, instant) { lyrGoto(function () { return y; }, instant); }
+  function lyrFree() {
+    var now = performance.now();
+    return (lyrTouch > 0 && now - lyrTouchAt < 8000) || (lyrFreeAt && now - lyrFreeAt < LYR_HOLD);
+  }
+  function lyrFollow(el, instant) {
+    if (!el || !lyrOn || (!instant && lyrFree())) return;
+    lyrGoto(function () { return lyrTarget(el); }, instant);
+  }
+  function lyrFind(t) {
+    var lo = 0, hi = lyrTimes.length - 1, r = -1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (lyrTimes[mid] <= t) { r = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return r;
+  }
+  var lyrCk = { ct: -1, at: 0, t: 0 };
+  function lyrClock() {
+    var ct = musicTime(), now = performance.now();
+    if (au.paused || au.seeking || au.readyState < 3) { lyrCk.ct = ct; lyrCk.at = now; lyrCk.t = ct; return ct; }
+    if (ct !== lyrCk.ct) { lyrCk.ct = ct; lyrCk.at = now; lyrCk.t = ct; }
+    return Math.min(lyrCk.t + (now - lyrCk.at) / 1000 * (au.playbackRate || 1), ct + 0.25);
+  }
+  function lyrWordsSet(d, q) {
+    for (var k = 0; k < d.els.length; k++) {
+      if (d.v[k] !== q) { d.v[k] = q; d.els[k].style.setProperty("--q", q); }
+    }
+  }
+  function lyrWords(d, t) {
+    var n = d.t.length, k, s, e, q;
+    for (k = 0; k < n; k++) {
+      s = d.t[k]; e = k + 1 < n ? d.t[k + 1] : d.end;
+      q = t >= e ? 1 : t <= s ? 0 : (t - s) / Math.max(0.05, e - s);
+      q = Math.round(q * 400) / 400;
+      if (d.v[k] !== q) { d.v[k] = q; d.els[k].style.setProperty("--q", q); }
+    }
+  }
+  var lyrHotIdx = [];
+  function lyrWarm(i) {
+    var want = [i - 3, i - 2, i - 1, i, i + 1, i + 2, i + 3, i + 4, i + 5], k, el;
+    lyrHotIdx.forEach(function (n) {
+      if (want.indexOf(n) < 0 && lyrEls[n]) lyrEls[n].classList.remove("hot");
+    });
+    lyrHotIdx = [];
+    for (k = 0; k < want.length; k++) {
+      el = lyrEls[want[k]];
+      if (el && el.classList.contains("sync")) { el.classList.add("hot"); lyrHotIdx.push(want[k]); }
+    }
+  }
+  function lyrRelease(el) {
+    el.classList.remove("on");
+  }
+  function lyrEngage(el, i) {
+    var d = lyrWd[i], cold = !el.classList.contains("hot");
+    if (d) lyrWordsSet(d, 0);
+    lyrWarm(i);
+    if (!cold) { el.classList.add("on"); return; }
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () { if (lyrCur === i && !destroyed) el.classList.add("on"); });
+    });
+  }
+  function lyrSetActive(i, instant) {
+    var prev = lyrEls[lyrCur];
+    if (prev) lyrRelease(prev);
+    var stray = lyrLines.querySelectorAll(".ap-ll.on");
+    for (var k = 0; k < stray.length; k++) if (stray[k] !== lyrEls[i]) stray[k].classList.remove("on");
+    lyrCur = i;
+    var el = lyrEls[i];
+    if (!el) { if (i < 0 && instant) lyrScrollTo(0, true); return; }
+    if (el.classList.contains("gap")) return;
+    lyrEngage(el, i);
+    lyrFollow(el, instant);
+  }
+  function lyrAlign(instant) {
+    if (!lyrSync) return;
+    var i = lyrFind(lyrClock() + 0.08);
+    if (i !== lyrCur) { lyrSetActive(i, instant); return; }
+    var el = lyrEls[i];
+    if (el && !el.classList.contains("gap")) lyrFollow(el, instant);
+    else if (i < 0) lyrScrollTo(0, instant);
+  }
+  function lyrVerify(now) {
+    if (now - lyrChkAt < 600) return;
+    lyrChkAt = now;
+    if (lyrReady && lyrRendered === lyrPath && now - lyrRenderAt > 1500 && lyrLines.classList.contains("out")) lyrLines.classList.remove("out");
+    if (lyrCur < 0 || lyrTween || lyrFree()) return;
+    var el = lyrEls[lyrCur];
+    if (!el || el.classList.contains("gap")) return;
+    var r = el.getBoundingClientRect(), s = lyrScroll.getBoundingClientRect();
+    if (!s.height) return;
+    var mid = r.top + r.height / 2 - s.top;
+    if (mid < s.height * 0.12 || mid > s.height * 0.72) lyrFollow(el, true);
+  }
+  function lyrTick() {
+    lyrRaf = 0;
+    if (destroyed || !lyrOn || !lyrSync) return;
+    var t = lyrClock(), i = lyrFind(t + 0.08);
+    if (i !== lyrCur) lyrSetActive(i, false);
+    lyrVerify(performance.now());
+    if (lyrCur >= 0 && lyrWd[lyrCur]) lyrWords(lyrWd[lyrCur], t + 0.04);
+    if (!au.paused) lyrRaf = requestAnimationFrame(lyrTick);
+  }
+  function lyrKick() { if (!lyrRaf && lyrOn && lyrSync && !destroyed) lyrRaf = requestAnimationFrame(lyrTick); }
+
+  function lyrRender() {
+    if (!lyrData || !lyrReady || lyrRendered === lyrPath) return;
+    lyrRendered = lyrPath;
+    var d = lyrData, frag = document.createDocumentFragment();
+    lyrEls = []; lyrTimes = []; lyrCur = -2; lyrSync = !!d.sync; lyrWd = {}; lyrHotIdx = [];
+    lyrRenderAt = performance.now();
+    if (d.err || !d.lines.length) {
+      var msg = document.createElement("div");
+      msg.className = "ap-lnote"; msg.textContent = d.err ? "Couldn't load lyrics" : "No lyrics found";
+      frag.appendChild(msg);
+    } else {
+      if (!lyrSync) {
+        var note = document.createElement("div");
+        note.className = "ap-lnote"; note.textContent = "Lyrics \u00b7 not time-synced";
+        frag.appendChild(note);
+      }
+      d.lines.forEach(function (row, i) {
+        var tx = lyrSync ? row[1] : row, ex = lyrSync ? row[2] : null, el = document.createElement("div");
+        el.className = "ap-ll" + (lyrSync ? " sync" : " plain") + (tx ? "" : " gap");
+        if (ex && ex.v > 1 && ex.v % 2 === 0) el.classList.add("v2");
+        if (ex && ex.b) el.classList.add("bg");
+        if (lyrSync && tx) {
+          var lb = document.createElement("span"), lh = document.createElement("span");
+          lb.className = "ap-lb"; lh.className = "ap-lh"; lh.setAttribute("aria-hidden", "true");
+          if (ex && ex.w && ex.w.length > 1) {
+            var nxt = d.lines[i + 1], wd = { els: [], t: [], v: [], end: ex.e !== undefined ? ex.e / 1000 : (nxt ? nxt[0] / 1000 : row[0] / 1000 + 3) };
+            el.classList.add("ws");
+            lb.textContent = ex.w.map(function (w) { return w[1]; }).join("");
+            ex.w.forEach(function (w) {
+              var sp = document.createElement("span");
+              sp.className = "ap-w"; sp.textContent = w[1];
+              lh.appendChild(sp); wd.els.push(sp); wd.t.push(w[0] / 1000); wd.v.push(0);
+            });
+            if (wd.end <= wd.t[wd.t.length - 1]) wd.end = wd.t[wd.t.length - 1] + 0.6;
+            lyrWd[i] = wd;
+          } else {
+            var ls = document.createElement("span");
+            lb.textContent = tx; ls.className = "ap-ls"; ls.textContent = tx;
+            lh.appendChild(ls);
+          }
+          el.appendChild(lb); el.appendChild(lh);
+        } else el.textContent = tx;
+        if (lyrSync) { el.setAttribute("data-i", i); lyrTimes.push(row[0] / 1000); }
+        lyrEls.push(el);
+        frag.appendChild(el);
+      });
+    }
+    if (!lyrLines.classList.contains("out")) {
+      lyrLines.style.transition = "none"; lyrLines.classList.add("out"); void lyrLines.offsetWidth; lyrLines.style.transition = "";
+    }
+    lyrLines.textContent = "";
+    lyrLines.classList.toggle("plain", !lyrSync);
+    lyrLines.appendChild(frag);
+    lyrStopTween();
+    lyrSetScroll(0);
+    lyrFreeAt = 0;
+    var tok = ++lyrPrimeTok;
+    requestAnimationFrame(function () { if (!destroyed && tok === lyrPrimeTok) lyrLines.classList.remove("out"); });
+    if (lyrOn) { lyrAlign(true); lyrKick(); }
+  }
+  function lyrArrive() {
+    var has = !!lyrData && !lyrData.err && lyrData.lines.length > 0;
+    if (!has) lyrWant = false;
+    if (has) lyrSwap();
+    lyrSetAvail(has);
+  }
+  function loadLyr() {
+    var path = lyrPath;
+    if (!path) return;
+    if (lyrData) { lyrRender(); return; }
+    if (lyrBusy === path) return;
+    lyrBusy = path;
+    apiFetch(api("/api/lyrics?path=" + encodeURIComponent(path) + fvq(path)), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || d.error || !Array.isArray(d.lines)) throw new Error("lyrics");
+        return d;
+      })
+      .catch(function () { return { sync: false, lines: [], err: true }; })
+      .then(function (d) {
+        if (lyrBusy === path) lyrBusy = "";
+        if (destroyed) return;
+        if (!d.err) lyrCache[path] = d;
+        if (path === lyrPath) { lyrData = d; lyrArrive(); }
+      });
+  }
+  function lyrSwap() {
+    clearTimeout(lyrSwapT);
+    var fade = lyrOn && lyrLines.firstChild && !lyrCalm();
+    lyrReady = !fade;
+    if (fade) lyrLines.classList.add("out");
+    lyrSwapT = setTimeout(function () {
+      lyrReady = true;
+      if (destroyed) return;
+      var rendered = lyrRendered === lyrPath;
+      if (lyrData) lyrRender(); else loadLyr();
+      if (rendered && lyrData) lyrLines.classList.remove("out");
+    }, fade ? 240 : (lyrOn ? 120 : 720));
+  }
+  function lyrBegin(path) {
+    if (path === lyrPath) return;
+    lyrPath = path; lyrData = lyrCache[path] || null; lyrRendered = ""; lyrBusy = "";
+    clearTimeout(lyrSwapT); lyrReady = true;
+    if (lyrData) lyrArrive();
+    else {
+      if (lyrOn && lyrLines.firstChild && !lyrCalm()) lyrLines.classList.add("out");
+      loadLyr();
+    }
+  }
+  function lyrBtnShift(sibs, first) {
+    sibs.forEach(function (el, k) {
+      var dx = first[k] - el.getBoundingClientRect().left;
+      if (Math.abs(dx) < 0.5) return;
+      var an = el.animate([{ translate: dx + "px 0px" }, { translate: "0px 0px" }], { duration: LYR_MS, easing: LYR_EASE });
+      lyrBtnAnim.push(an);
+    });
+  }
+  function lyrSetAvail(v) {
+    if (v === lyrAvail) return;
+    lyrAvail = v;
+    lyrBtn.tabIndex = v ? 0 : -1;
+    var sibs = Array.prototype.filter.call(lyrBtn.parentNode.children, function (c) { return c !== lyrBtn && c.offsetParent; });
+    var smooth = lyrCanFlip && !lyrCalm() && !!lyrBtn.parentNode.offsetParent;
+    lyrBtnAnim.forEach(function (a) { try { a.cancel(); } catch (e) { } });
+    lyrBtnAnim = [];
+    if (!smooth) lyrBtn.classList.toggle("show", v);
+    else if (v) {
+      var first = sibs.map(function (el) { return el.getBoundingClientRect().left; });
+      lyrBtn.classList.add("show");
+      lyrBtnShift(sibs, first);
+      lyrBtnAnim.push(lyrBtn.animate([{ opacity: 0, scale: "0.5" }, { opacity: 1, scale: "1" }], { duration: LYR_MS, easing: LYR_EASE }));
+    } else {
+      var out = lyrBtn.animate([{ opacity: 1, scale: "1" }, { opacity: 0, scale: "0.5" }], { duration: 260, easing: "ease-out", fill: "forwards" });
+      lyrBtnAnim.push(out);
+      out.onfinish = function () {
+        if (lyrAvail) return;
+        var pre = sibs.map(function (el) { return el.getBoundingClientRect().left; });
+        lyrBtn.classList.remove("show");
+        try { out.cancel(); } catch (e) { }
+        lyrBtnShift(sibs, pre);
+      };
+    }
+    lyrSyncMode();
+  }
+  function lyrApply(want) {
+    lyrOn = want;
+    lyrEl.setAttribute("aria-hidden", want ? "false" : "true");
+    if (want && searchBar.classList.contains("open")) closeSearch();
+    lyrLayout(want);
+    if (want) setTimeout(function () { if (lyrOn && !destroyed) { loadLyr(); lyrKick(); } },
+      (!root.classList.contains("wide") && lyrCanFlip && !lyrCalm()) ? LYR_MS + 40 : 120);
+    else { lyrStopTween(); lyrTouch = 0; lyrFreeAt = 0; clearTimeout(lyrResumeT); }
+  }
+  function lyrSyncMode() {
+    var want = lyrAvail && lyrWant;
+    lyrBtn.classList.toggle("on", want);
+    lyrBtn.setAttribute("aria-pressed", want ? "true" : "false");
+    if (want === lyrOn) return;
+    lyrApply(want);
+  }
+  function toggleLyr() {
+    if (!lyrAvail) return;
+    lyrWant = !lyrWant;
+    lyrSyncMode();
+  }
+
+  function lyrTargets() {
+    return [
+      { el: artEl, kind: "box" }, { el: titleEl, kind: "text" }, { el: artistEl, kind: "text" }, { el: albumEl, kind: "text" },
+      { el: q(".ap-seekrow"), kind: "move" }, { el: q(".ap-ctl"), kind: "move" }, { el: q(".ap-ctl2"), kind: "move" }
+    ];
+  }
+  function lyrScalePx(str, k) {
+    return String(str).replace(/(-?\d*\.?\d+)px/g, function (m, n) { return (parseFloat(n) * k) + "px"; });
+  }
+  function lyrMeasure(items) {
+    return items.map(function (it) {
+      var r;
+      if (it.kind === "text") {
+        if (!it.el.textContent) return null;
+        var rg = document.createRange();
+        rg.selectNodeContents(it.el);
+        r = rg.getBoundingClientRect();
+      } else r = it.el.getBoundingClientRect();
+      if (!r.width && !r.height) return null;
+      var out = { x: r.left, y: r.top, w: r.width, h: r.height, r: 0 };
+      if (it.kind === "box") {
+        var cs = getComputedStyle(it.el), sc = 1;
+        out.r = parseFloat(cs.borderTopLeftRadius) || 0;
+        try { sc = new DOMMatrix(cs.transform).a || 1; } catch (e) { sc = 1; }
+        if (sc !== 1) {
+          out.x = r.left + r.width / 2 - r.width / sc / 2;
+          out.y = r.top + r.height / 2 - r.height / sc / 2;
+          out.w = r.width / sc; out.h = r.height / sc;
+        }
+        var lw = it.el.offsetWidth, k = (lyrFlip.length && lw) ? out.w / lw : 1;
+        out.vr = out.r * k;
+        out.sh = cs.boxShadow;
+        if (out.sh && out.sh !== "none") out.sh = lyrScalePx(out.sh, k);
+        var eq = it.el.querySelector(".ap-eq");
+        if (eq) {
+          var er = eq.getBoundingClientRect(), bar = eq.firstElementChild, bcs = bar ? getComputedStyle(bar) : null, brc = bar ? bar.getBoundingClientRect() : null;
+          out.eq = {
+            bottom: (r.bottom - er.bottom) / sc, height: er.height / sc, gap: 0,
+            bw: brc ? brc.width / sc : 0, br: bcs ? (parseFloat(bcs.borderTopLeftRadius) || 0) * k : 0
+          };
+        }
+      }
+      return out;
+    });
+  }
+  function lyrCancelFlip() {
+    lyrFlip.forEach(function (a) { try { a.cancel(); } catch (e) { } });
+    lyrFlip = [];
+  }
+  function lyrTrack(an) {
+    lyrFlip.push(an);
+    var done = function () { var at = lyrFlip.indexOf(an); if (at >= 0) lyrFlip.splice(at, 1); };
+    an.onfinish = done; an.oncancel = done;
+  }
+  function lyrPlay(items, first, last, inter) {
+    var ez = inter ? lyrEaseInt : lyrEase, opt = { duration: LYR_MS, easing: inter ? LYR_EASE_INT : LYR_EASE };
+    items.forEach(function (it, k) {
+      var a = first[k], b = last[k], f0, f1;
+      if (!a || !b) return;
+      if (it.kind === "box") {
+        if (a.w < 1 || b.w < 1) return;
+        var s = a.w / b.w, sy = a.h / Math.max(1, b.h), dx = a.x + a.w / 2 - (b.x + b.w / 2), dy = a.y + a.h / 2 - (b.y + b.h / 2);
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(s - 1) < 0.005 && Math.abs(sy - 1) < 0.005) return;
+        f0 = { translate: dx + "px " + dy + "px", scale: s + " " + sy };
+        f1 = { translate: "0px 0px", scale: "1" };
+        var g0 = { borderRadius: (a.vr / s) + "px" }, g1 = { borderRadius: b.r + "px" };
+        lyrTrack(it.el.animate([g0, g1], opt));
+        if (a.eq && b.eq && a.eq.height > 0 && b.eq.height > 0) {
+          var eq = it.el.querySelector(".ap-eq");
+          if (eq) {
+            var fr = [], N = 24, n, t, p, S, hv, bv, wv;
+            for (n = 0; n <= N; n++) {
+              t = n / N; p = ez(t);
+              S = s + (1 - s) * p;
+              hv = a.eq.height + (b.eq.height - a.eq.height) * p;
+              bv = a.eq.bottom + (b.eq.bottom - a.eq.bottom) * p;
+              wv = b.eq.bw > 0 ? (a.eq.bw + (b.eq.bw - a.eq.bw) * p) / b.eq.bw : hv / b.eq.height;
+              fr.push({
+                translate: "0px " + (b.eq.bottom - bv / S) + "px",
+                scale: (wv / S) + " " + (hv / b.eq.height / S)
+              });
+            }
+            lyrTrack(eq.animate(fr, { duration: LYR_MS, easing: "linear" }));
+          }
+        }
+      } else {
+        var tx = a.x - b.x, ty = a.y - b.y;
+        if (Math.abs(tx) < 0.5 && Math.abs(ty) < 0.5) return;
+        f0 = { translate: tx + "px " + ty + "px" };
+        f1 = { translate: "0px 0px" };
+      }
+      lyrTrack(it.el.animate([f0, f1], opt));
+    });
+  }
+  function lyrHoldPanel() {
+    var r = lyrEl.getBoundingClientRect(), s = scroller.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    lyrEl.style.top = (r.top - s.top + lyrSavedTop) + "px";
+    lyrEl.style.left = (r.left - s.left) + "px";
+    lyrEl.style.width = r.width + "px";
+    lyrEl.style.height = r.height + "px";
+    clearTimeout(lyrHoldT);
+    lyrHoldT = setTimeout(lyrReleasePanel, LYR_MS + 60);
+  }
+  function lyrReleasePanel() {
+    clearTimeout(lyrHoldT);
+    ["top", "left", "width", "height"].forEach(function (p) { lyrEl.style.removeProperty(p); });
+  }
+  function lyrLayout(want) {
+    var mobile = !root.classList.contains("wide");
+    if (!mobile) {
+      lyrReleasePanel();
+      root.classList.toggle("lyr-on", want);
+      if (want) lyrAlign(true);
+      return;
+    }
+    var flip = lyrCanFlip && !lyrCalm(), items = null, first = null, inter = lyrFlip.length > 0;
+    if (flip) { items = lyrTargets(); first = lyrMeasure(items); }
+    lyrCancelFlip();
+    clearTimeout(lyrIntT);
+    root.classList.toggle("lyr-int", flip && inter);
+    if (flip && inter) lyrIntT = setTimeout(function () { root.classList.remove("lyr-int"); }, LYR_MS + 100);
+    if (flip) artEl.style.transition = "none";
+    if (want) { lyrReleasePanel(); lyrSavedTop = scroller.scrollTop; }
+    else lyrHoldPanel();
+    root.classList.toggle("lyr-on", want);
+    if (!want) scroller.scrollTop = lyrSavedTop;
+    if (want) lyrAlign(true);
+    if (flip) {
+      var last = lyrMeasure(items);
+      artEl.style.transition = "";
+      lyrPlay(items, first, last, inter);
+    }
+  }
+
+  function lyrArm() {
+    clearTimeout(lyrResumeT);
+    if (lyrTouch > 0) return;
+    lyrResumeT = setTimeout(lyrResume, LYR_HOLD + 30);
+  }
+  function lyrResume() {
+    if (destroyed || lyrTouch > 0) return;
+    var rest = LYR_HOLD - (performance.now() - lyrFreeAt);
+    if (lyrFreeAt && rest > 20) { lyrResumeT = setTimeout(lyrResume, rest + 10); return; }
+    lyrFreeAt = 0;
+    if (!lyrOn || !lyrSync || au.paused) return;
+    lyrAlign(false);
+  }
+  function lyrUser() {
+    lyrStopTween();
+    lyrFreeAt = performance.now();
+    lyrArm();
+  }
+  function lyrTouchEnd(e) {
+    lyrTouch = e.touches ? e.touches.length : 0;
+    if (lyrTouch) return;
+    lyrFreeAt = performance.now();
+    lyrArm();
+  }
+  on(lyrScroll, "wheel", lyrUser, { passive: true });
+  on(lyrScroll, "touchstart", function (e) { lyrTouch = e.touches.length; lyrTouchAt = performance.now(); lyrUser(); }, { passive: true });
+  on(lyrScroll, "touchmove", function () { lyrTouchAt = performance.now(); }, { passive: true });
+  on(lyrScroll, "touchend", lyrTouchEnd, { passive: true });
+  on(lyrScroll, "touchcancel", lyrTouchEnd, { passive: true });
+  on(lyrScroll, "pointerdown", function (e) { if (e.pointerType !== "touch") lyrUser(); }, { passive: true });
+  on(lyrScroll, "scroll", function () {
+    if (lyrTween || performance.now() - lyrSetAt < 200) return;
+    if (Math.abs(lyrScroll.scrollTop - lyrSelf) > 1.5) lyrUser();
+  }, { passive: true });
+  on(lyrLines, "click", function (e) {
+    var el = e.target.closest(".ap-ll.sync");
+    if (!el || el.classList.contains("gap")) return;
+    var i = parseInt(el.getAttribute("data-i"), 10);
+    if (!(i >= 0) || lyrTimes[i] === undefined) return;
+    lyrFreeAt = 0; lyrTouch = 0; clearTimeout(lyrResumeT);
+    lyrStopTween();
+    musicSeek(lyrTimes[i]);
+    lyrSetActive(i, false);
+    lyrKick();
+  });
+  ["play", "playing", "seeked", "timeupdate"].forEach(function (ev) { on(au, ev, lyrKick); });
+  on(au, "play", function () { if (lyrOn && lyrSync && !lyrFree()) lyrAlign(false); });
+  if (window.ResizeObserver) {
+    try {
+      lyrRo = new ResizeObserver(function () {
+        if (lyrSizeRaf) return;
+        lyrSizeRaf = requestAnimationFrame(function () {
+          lyrSizeRaf = 0;
+          if (!lyrOn || !lyrEl.clientHeight) return;
+          if (lyrSync && lyrCur >= 0 && !lyrFlip.length && !lyrFree()) lyrFollow(lyrEls[lyrCur], true);
+        });
+      });
+      lyrRo.observe(lyrEl);
+      lyrRo.observe(lyrLines);
+    } catch (e) { }
+  }
+  function lyrDestroy() {
+    lyrStopTween(); lyrCancelFlip(); clearTimeout(lyrIntT);
+    if (lyrRo) lyrRo.disconnect();
+    if (lyrRaf) cancelAnimationFrame(lyrRaf);
+    if (lyrSizeRaf) cancelAnimationFrame(lyrSizeRaf);
+    clearTimeout(lyrHoldT); clearTimeout(lyrSwapT); clearTimeout(lyrResumeT); clearTimeout(lyrCloseT);
+  }
   function paintInfo(m, fallback) {
     var t = (m && m.title) || fallback;
     var h0 = infoBox.getBoundingClientRect().height;
@@ -4084,6 +4673,7 @@ function apOpen(nm, body) {
     if (!alignSearch) revealSearch();
   });
   function openSearch() {
+    if (lyrOn) { lyrWant = false; lyrSyncMode(); }
     if (!searchBar.classList.contains("open")) {
       root.classList.add("ap-search-open");
       searchBar.classList.add("open"); q(".ap-sbtn").classList.add("on");
@@ -4168,12 +4758,42 @@ function apOpen(nm, body) {
     if (!m.cover && m.probeCover) dropCover();
     setCover(path, !!(m.cover || m.probeCover), function () {
       if (destroyed || path !== fp(idx)) return;
-      paintInfo(m, fname); if (sync) animateSwap(sync.dir);
+      paintInfo(m, fname);
+      if (sync) animateSwap(sync.dir);
     });
     if ("mediaSession" in navigator) setSessionMeta(m, path);
     var row = listEl.children[idx]; if (row) fillRowText(row, m);
   }
+  function lyrProbe(path, cb) {
+    var d = lyrCache[path], m = AP_META[path], done = false;
+    function fin(v) { if (done) return; done = true; cb(v); }
+    if (d) { fin(!d.err && d.lines.length > 0); return; }
+    if (m && m.lyr !== undefined) { fin(!!m.lyr); return; }
+    setTimeout(function () { fin(true); }, 900);
+    apiFetch(api("/api/lyrics?path=" + encodeURIComponent(path) + fvq(path)), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || j.error || !Array.isArray(j.lines)) { fin(true); return; }
+        lyrCache[path] = j;
+        fin(j.lines.length > 0);
+      })
+      .catch(function () { fin(true); });
+  }
   function playIdx(i, dir, skipping, auto) {
+    var token = ++lyrGate;
+    clearTimeout(lyrCloseT);
+    if (!lyrOn || destroyed || list[i] === undefined) { playNow(i, dir, skipping, auto); return; }
+    lyrProbe(fp(i), function (has) {
+      if (destroyed || token !== lyrGate) return;
+      if (has) { playNow(i, dir, skipping, auto); return; }
+      lyrWant = false;
+      lyrSyncMode();
+      lyrCloseT = setTimeout(function () {
+        if (!destroyed && token === lyrGate) playNow(i, dir, skipping, auto);
+      }, LYR_MS + 40);
+    });
+  }
+  function playNow(i, dir, skipping, auto) {
     if (!skipping) failedMusic.clear();
     blocked = null;
     stopMusicStream(); musicPlan = null; musicMode = ""; musicBase = 0; musicChoices = []; musicResume = 0; musicNative = false;
@@ -4183,6 +4803,8 @@ function apOpen(nm, body) {
     propSync();
     var path = fp(idx), name = list[idx], cached = AP_META[path];
     vPath = path;
+    if (!lyrOn) lyrWant = false;
+    lyrBegin(path);
     markCurrent(); icons();
     prog.style.width = "0%"; knob.style.left = "0%"; q(".ap-cur").textContent = "0:00"; q(".ap-tot").textContent = "--:--";
     var sync = { dir: dir || 0 }, usedSync = false, got = false, fb = 0, due = false, started = false, metaWait = 0, refused = false;
@@ -4314,6 +4936,7 @@ function apOpen(nm, body) {
     else if (a === "mute") vol.press();
     else if (a === "speed") { var s = [0.75, 1, 1.25, 1.5, 2], k = s.indexOf(musicRate); musicRate = s[(k + 1) % s.length]; au.defaultPlaybackRate = musicRate; au.playbackRate = musicRate; }
     else if (a === "props") musicProps();
+    else if (a === "lyrics") toggleLyr();
     else if (a === "search") { if (searchBar.classList.contains("open")) closeSearch(); else openSearch(); }
     b.blur();
   });
@@ -4381,6 +5004,7 @@ function apOpen(nm, body) {
     else if (k === "m" || k === "M") au.muted = !au.muted;
     else if (k === "s" || k === "S") { shuffle = !shuffle; icons(); }
     else if (k === "r" || k === "R") { repeat = (repeat + 1) % 3; icons(); }
+    else if (k === "l" || k === "L") { if (!lyrAvail) h = false; else toggleLyr(); }
     else if (k === "/") openSearch();
     else h = false;
     if (h) e.preventDefault();
@@ -4567,7 +5191,7 @@ function apOpen(nm, body) {
   };
 
   return function destroy() {
-    destroyed = true; AP_HOOK = null; window.propExtraFor = null; stopMusicStream(); seq++; coverSeq++; pend.length = 0;
+    destroyed = true; AP_HOOK = null; window.propExtraFor = null; stopMusicStream(); seq++; coverSeq++; pend.length = 0; lyrDestroy();
     coverOrder.forEach(function (o) { try { URL.revokeObjectURL(coverBlobs[o].url); } catch (e) { } }); coverBlobs = {};
     clearTimeout(loadT); clearTimeout(filterT); clearTimeout(openT); coverQ.length = 0;
     cancelAnimationFrame(searchFrame); cancelAnimationFrame(filterFrame);
@@ -4589,27 +5213,53 @@ function apOpen(nm, body) {
 
 (function () {
   var SEL = "#viewer button, #viewer .ap-row, #viewer .lp-it, #viewer a, #viewer .lp-seek";
+  var held = [];
+  document.addEventListener("pointerover", function (e) {
+    if (e.pointerType !== "mouse" || !e.target.closest) return;
+    var button = e.target.closest(".pv-bar button[data-touch]");
+    if (button) button.removeAttribute("data-touch");
+  }, true);
+  function sweep(except) {
+    [].forEach.call(document.querySelectorAll("#viewer .is-pressed"), function (n) {
+      if (n !== except && held.indexOf(n) < 0) n.classList.remove("is-pressed");
+    });
+  }
   document.addEventListener("pointerdown", function (e) {
     var v = document.getElementById("viewer");
     if (!v || !v.classList.contains("show") || !e.target.closest) return;
     var t = e.target.closest(SEL);
+    var photoButton = t && t.matches(".pv-bar button");
+    if (photoButton) {
+      t.toggleAttribute("data-touch", e.pointerType !== "mouse");
+    }
+    sweep(t);
     if (!t || t.disabled || (t.getAttribute && t.getAttribute("aria-disabled") === "true")) return;
-    var t0 = Date.now(), done = false, cap = 0;
+    var t0 = Date.now(), done = false, cap = 0, bar = !!t.closest(".fbar");
+    held.push(t);
     t.classList.add("is-pressed");
     var evs = ["pointerup", "pointercancel", "touchend", "touchcancel", "mouseup", "dragend", "contextmenu"];
-    function end() {
+    function drop() {
+      var i = held.indexOf(t); if (i >= 0) held.splice(i, 1);
+      t.classList.remove("is-pressed");
+      if (bar || t.tagName === "BUTTON") { try { t.blur(); } catch (x) { } }
+      void t.offsetWidth;
+    }
+    function end(event) {
+      if (photoButton && event && event.pointerId != null && event.pointerId !== e.pointerId) return;
       if (done) return; done = true;
       clearTimeout(cap);
       evs.forEach(function (n) { document.removeEventListener(n, end, true); });
       window.removeEventListener("blur", end);
+      if (photoButton) t.removeEventListener("lostpointercapture", end);
       setTimeout(function () {
-        t.classList.remove("is-pressed");
-        if (t.classList.contains("lp-play")) { try { t.blur(); } catch (e) { } }
+        drop();
+        setTimeout(function () { if (held.indexOf(t) < 0) drop(); }, 320);
       }, Math.max(0, 140 - (Date.now() - t0)));
     }
     evs.forEach(function (n) { document.addEventListener(n, end, true); });
     window.addEventListener("blur", end);
-    cap = setTimeout(end, 4000);
+    if (photoButton) t.addEventListener("lostpointercapture", end);
+    cap = setTimeout(end, bar ? 1500 : 4000);
   }, true);
 })();
 (function () {

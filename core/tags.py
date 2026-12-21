@@ -1,8 +1,11 @@
 import base64
 import os
+import re
 import struct
 
 _MAX_TAG = 40 * 1024 * 1024
+_MAX_LYR = 1024 * 1024
+_LYR_IDS = ("USLT", "ULT", "SYLT", "SLT", "TXXX", "TXX")
 
 
 def _u32(b):
@@ -73,6 +76,50 @@ def _deunsync(b):
     return b.replace(b"\xff\x00", b"\xff")
 
 
+def _lyr_add(out, kind, data):
+    bucket = out.setdefault("lyr", [])
+    if data and len(bucket) < 8:
+        bucket.append((kind, data))
+
+
+def _sylt_text(enc, raw):
+    if enc == 1 and raw[:2] not in (b"\xff\xfe", b"\xfe\xff"):
+        try:
+            return raw.decode("utf-16-le")
+        except UnicodeDecodeError:
+            return raw.decode("latin-1", "replace")
+    return _decode_text(enc, raw)
+
+
+def _id3_lyrics(fid, body, out):
+    try:
+        enc = body[0]
+        if enc > 3:
+            return
+        if fid in ("USLT", "ULT"):
+            _desc, text = _split_term(enc, body[4:])
+            _lyr_add(out, "text", _decode_text(enc, text).replace("\x00", "")[:400000])
+        elif fid in ("SYLT", "SLT"):
+            if body[4] != 2:
+                return
+            _desc, rest = _split_term(enc, body[6:])
+            rows = []
+            while rest and len(rows) < 5000:
+                raw, rest = _split_term(enc, rest)
+                if len(rest) < 4:
+                    break
+                ms = _u32(rest[:4])
+                rest = rest[4:]
+                rows.append((ms, _sylt_text(enc, raw).replace("\r", "").strip("\n").strip()))
+            _lyr_add(out, "sync", rows)
+        else:
+            desc, value = _split_term(enc, body[1:])
+            if "LYRIC" in _decode_text(enc, desc).upper():
+                _lyr_add(out, "text", _decode_text(enc, value).replace("\x00", "")[:400000])
+    except Exception:
+        pass
+
+
 def _parse_id3v2_meta(f, out, major, flags, size):
     idlen, hlen = (3, 6) if major == 2 else (4, 10)
     pos = 0
@@ -110,6 +157,13 @@ def _parse_id3v2_meta(f, out, major, flags, size):
                        "TDRC": "year", "TYER": "year", "TYE": "year"}[fid]
                 if text and not out.get(key):
                     out[key] = text[:4] if key == "year" else text
+        elif fid in _LYR_IDS and 0 < fsize <= _MAX_LYR:
+            body = f.read(fsize)
+            if major == 4 and fflags & 0x0001 and len(body) >= 4:
+                body = body[4:]
+            if major == 4 and fflags & 0x0002:
+                body = _deunsync(body)
+            _id3_lyrics(fid, body, out)
         else:
             if fid in ("APIC", "PIC") and fsize:
                 out["cover"] = True
@@ -165,6 +219,9 @@ def _parse_id3v2(f, out, include_cover=True):
                    "TDRC": "year", "TYER": "year", "TYE": "year"}[fid]
             if text and not out.get(key):
                 out[key] = text[:4] if key == "year" else text
+        elif fid in _LYR_IDS:
+            if len(body) <= _MAX_LYR:
+                _id3_lyrics(fid, body, out)
         elif fid in ("APIC", "PIC"):
             try:
                 enc = body[0]
@@ -231,6 +288,8 @@ def _parse_vorbis_comment(b, out, include_cover=True):
                 out["album"] = v
             elif k in ("DATE", "YEAR") and v and not out.get("year"):
                 out["year"] = v[:4]
+            elif ("LYRICS" in k or k == "LYRIC") and v:
+                _lyr_add(out, "text", v[:400000])
             elif k == "METADATA_BLOCK_PICTURE" and not out.get("cover"):
                 if not include_cover:
                     out["cover"] = True
@@ -357,7 +416,7 @@ def _parse_mp4(f, out, size, include_cover=True):
     if not ilst:
         return
     for typ, s, e in _atoms(f, ilst[0], ilst[1]):
-        if typ not in (b"\xa9nam", b"\xa9ART", b"aART", b"\xa9alb", b"\xa9day", b"covr"):
+        if typ not in (b"\xa9nam", b"\xa9ART", b"aART", b"\xa9alb", b"\xa9day", b"covr", b"\xa9lyr"):
             continue
         if typ == b"covr" and not include_cover:
             out["cover"] = True
@@ -369,7 +428,10 @@ def _parse_mp4(f, out, size, include_cover=True):
             blob = f.read(e2 - s2)
             flags = _u32(blob[:4]) & 0xFFFFFF
             payload = blob[8:]
-            if typ == b"covr":
+            if typ == b"\xa9lyr":
+                if len(payload) <= _MAX_LYR:
+                    _lyr_add(out, "text", payload.decode("utf-8", "replace").replace("\x00", ""))
+            elif typ == b"covr":
                 m = _sniff_image(payload, {13: "image/jpeg", 14: "image/png"}.get(flags))
                 if m and not out.get("cover"):
                     out["cover"] = (m, payload)
@@ -404,7 +466,7 @@ def _parse_riff_aiff(f, out, size, include_cover=True):
 
 
 def read_tags(path, include_cover=True):
-    out = {"title": "", "artist": "", "album": "", "year": "", "cover": None}
+    out = {"title": "", "artist": "", "album": "", "year": "", "cover": None, "lyr": []}
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as f:
@@ -431,3 +493,150 @@ def read_tags(path, include_cover=True):
     if not out["artist"] and out.get("albumartist"):
         out["artist"] = out["albumartist"]
     return out
+
+_LRC_STAMP = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
+_LRC_INLINE = re.compile(r"\[(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)\]")
+_WORD_TAG = re.compile(r"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>")
+_LRC_META = re.compile(r"^\[([A-Za-z#]+):([^\]]*)\]\s*$")
+_VOICE = re.compile(r"^\s*(v\d{1,2}|bg|b)\s*:\s*", re.I)
+_MAX_LINES = 3000
+
+
+def _stamp_ms(m, a=1):
+    frac = int(((m.group(a + 2) or "0") + "00")[:3])
+    return (int(m.group(a)) * 60 + int(m.group(a + 1))) * 1000 + frac
+
+
+def _tidy(text):
+    return re.sub(r"[ \t\u00a0]+", " ", text).strip()[:600]
+
+
+def _wtidy(text):
+    return re.sub(r"\s+", " ", text.replace("\u00a0", " "))[:200]
+
+
+def _split_line(rest, stamp, offset, single):
+    voice, bg = 0, False
+    m = _VOICE.match(rest)
+    if m:
+        tag = m.group(1).lower()
+        rest = rest[m.end():]
+        if tag.startswith("v"):
+            voice = int(tag[1:])
+        else:
+            bg = True
+    if single:
+        rest = _LRC_INLINE.sub(lambda x: "<" + x.group(1) + ">", rest)
+    parts = _WORD_TAG.split(rest)
+    words = []
+    lead = parts[0]
+    for k in range(1, len(parts) - 3, 4):
+        ms = (int(parts[k]) * 60 + int(parts[k + 1])) * 1000 + int(((parts[k + 2] or "0") + "00")[:3])
+        words.append((max(0, ms - offset), _wtidy(parts[k + 3])))
+    end = None
+    if words and not words[-1][1].strip():
+        end = words.pop()[0]
+    if lead.strip() and words:
+        words.insert(0, (stamp, _wtidy(lead)))
+    elif lead.strip() and not words:
+        words = []
+    text = _tidy("".join(w[1] for w in words)) if words else _tidy(lead)
+    keep = len(words) >= 2 and all(words[i][0] <= words[i + 1][0] for i in range(len(words) - 1))
+    return text, (words if keep else []), end, voice, bg
+
+
+def _parse_text_lyrics(text):
+    rows, plain, offset = [], [], 0
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip()
+        meta = _LRC_META.match(line)
+        if meta:
+            if meta.group(1).lower() == "offset":
+                try:
+                    offset = int(meta.group(2).strip())
+                except ValueError:
+                    pass
+            continue
+        stamps, pos = [], 0
+        while True:
+            m = _LRC_STAMP.match(line, pos)
+            if not m:
+                break
+            stamps.append(_stamp_ms(m))
+            pos = m.end()
+        first = max(0, stamps[0] - offset) if stamps else 0
+        body, words, end, voice, bg = _split_line(line[pos:], first, offset, bool(stamps))
+        plain.append(body)
+        for n, ms in enumerate(stamps):
+            extra = {}
+            if n == 0 and words:
+                extra["w"] = [[w[0], w[1]] for w in words]
+                if end is not None:
+                    extra["e"] = end
+            if voice:
+                extra["v"] = voice
+            if bg:
+                extra["b"] = 1
+            rows.append((max(0, ms - offset), body, extra))
+    filled = sum(1 for r in plain if r)
+    if len(rows) >= 2 and len({r[0] for r in rows}) >= 2 and len(rows) >= filled * 0.5:
+        rows.sort(key=lambda r: r[0])
+        voices = {r[2].get("v") for r in rows if r[2].get("v")}
+        if len(voices) < 2:
+            for r in rows:
+                r[2].pop("v", None)
+        return True, rows
+    return False, plain
+
+
+def _compact_plain(lines):
+    out = []
+    for ln in lines:
+        if ln or (out and out[-1]):
+            out.append(ln)
+    while out and not out[-1]:
+        out.pop()
+    return out[:_MAX_LINES]
+
+
+def _compact_synced(rows):
+    out = []
+    for row in rows:
+        if not row[1] and (not out or not out[-1][1]):
+            continue
+        out.append(row)
+    while out and not out[-1][1]:
+        out.pop()
+    return out[:_MAX_LINES]
+
+
+def _row_json(row):
+    return [row[0], row[1], row[2]] if row[2] else [row[0], row[1]]
+
+
+def pick_lyrics(cands):
+    for kind, data in cands:
+        if kind == "sync":
+            rows = _compact_synced(sorted(((int(ms), _tidy(tx), {}) for ms, tx in data), key=lambda r: r[0]))
+            if sum(1 for r in rows if r[1]) >= 1:
+                return {"sync": True, "lines": [_row_json(r) for r in rows]}
+    first_plain = None
+    for kind, data in cands:
+        if kind != "text":
+            continue
+        synced, lines = _parse_text_lyrics(data)
+        if synced:
+            rows = _compact_synced(lines)
+            if sum(1 for r in rows if r[1]) >= 1:
+                return {"sync": True, "lines": [_row_json(r) for r in rows]}
+        elif first_plain is None:
+            plain = _compact_plain(lines)
+            if any(plain):
+                first_plain = plain
+    if first_plain:
+        return {"sync": False, "lines": first_plain}
+    return {"sync": False, "lines": []}
+
+
+def read_lyrics(path):
+    return pick_lyrics(read_tags(path, include_cover=False).get("lyr") or [])

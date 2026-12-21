@@ -133,7 +133,9 @@ body {
   font-family: 'DM Mono', monospace;
   min-height: 38px;
   scrollbar-width: none;
-  position: relative
+  position: sticky;
+  top: 52px;
+  z-index: 190
 }
 
 .bread::-webkit-scrollbar {
@@ -304,6 +306,23 @@ body {
   min-width: 200px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, .6);
   animation: ctxIn .16s var(--tr) both;
+}
+
+#drive-menu.closing {
+  animation: driveOut .16s var(--tr) both;
+  pointer-events: none;
+}
+
+@keyframes driveOut {
+  from {
+    opacity: 1;
+    transform: none
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(.9) translateY(-4px)
+  }
 }
 
 .drive-item {
@@ -4857,4 +4876,10 @@ html {
   .xf-r i {
     transition-duration: .01s
   }
+}
+
+.crumb {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none
 }

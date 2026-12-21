@@ -597,6 +597,7 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
+  contain: layout paint;
   cursor: zoom-in
 }
 
@@ -616,7 +617,10 @@
   transition: opacity .2s;
   user-select: none;
   -webkit-user-drag: none;
-  pointer-events: none
+  pointer-events: none;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  image-rendering: auto
 }
 
 .pv-nav {
@@ -3509,3 +3513,484 @@ body.ap-open .ov-bg {
 #viewer .ap-ctl .lp-play.ld i.sw { transition: none }
 #viewer .ap-ctl .lp-play::after { transition: opacity .25s ease }
 @keyframes apBreath { 0%, 100% { transform: translateZ(0) scale(1) } 50% { transform: translateZ(0) scale(.95) } }
+
+@media (hover: none), (pointer: coarse) {
+  #viewer .fbar .lp-b:active:not(.is-pressed):not(.on) {
+    transform: none;
+    color: rgba(255, 255, 255, .88);
+    background-color: transparent
+  }
+}
+
+.pv.xxs .fbar .lp-b {
+  min-width: 30px;
+  padding: 0 3px
+}
+
+.pv.xxs .fbar .pv-count,
+.pv.xxs .fbar .pv-zoom {
+  min-width: 38px
+}
+
+#viewer .fbar .lp-b {
+  transition: color .15s, background-color .15s;
+  -webkit-tap-highlight-color: transparent
+}
+
+@media (hover: none), (pointer: coarse) {
+  #viewer .fbar .lp-b:hover:not(.is-pressed):not(.on),
+  #viewer .fbar .lp-b:focus:not(.is-pressed):not(.on) {
+    transform: none;
+    color: rgba(255, 255, 255, .88);
+    background-color: transparent
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  #viewer .ap-ctl .lp-b:not(.lp-play):active:not(.is-pressed):not(.on),
+  #viewer .ap-ctl .lp-b:not(.lp-play):hover:not(.is-pressed):not(.on),
+  #viewer .ap-ctl .lp-b:not(.lp-play):focus:not(.is-pressed):not(.on),
+  #viewer .ap-ctl2 .lp-b:active:not(.is-pressed):not(.on),
+  #viewer .ap-ctl2 .lp-b:hover:not(.is-pressed):not(.on),
+  #viewer .ap-ctl2 .lp-b:focus:not(.is-pressed):not(.on) {
+    transform: none;
+    color: rgba(255, 255, 255, .88);
+    background-color: transparent
+  }
+}
+
+#viewer .pv-bar button[data-touch]:not(.is-pressed):not(.on) {
+  background-color: transparent;
+  color: rgba(255, 255, 255, .88);
+  transform: none
+}
+
+.ap-lbtn {
+  display: none
+}
+
+.ap-lbtn.show {
+  display: inline-flex
+}
+
+.ap .ap-lyr {
+  position: absolute;
+  top: 0;
+  left: max(18px, calc((100% - 520px) / 2));
+  width: min(calc(100% - 36px), 520px);
+  height: 50%;
+  max-width: none;
+  overflow: hidden;
+  container-type: size;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .1s ease, transform .7s cubic-bezier(.22, 1, .36, 1), visibility 0s linear .1s
+}
+
+.ap.lyr-on .ap-lyr {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity .3s ease .42s, transform .7s cubic-bezier(.22, 1, .36, 1), visibility 0s
+}
+
+.ap-lscroll {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  will-change: scroll-position;
+  touch-action: pan-y
+}
+
+.ap .ap-lyr {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 13%, #000 86%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 13%, #000 86%, transparent 100%)
+}
+
+.ap-lscroll::-webkit-scrollbar {
+  display: none
+}
+
+.ap-lines {
+  padding: 36cqh 4px 52cqh;
+  opacity: 1;
+  transition: opacity .24s ease
+}
+
+.ap-lines.plain {
+  padding-top: 14cqh
+}
+
+.ap-lines.out {
+  opacity: 0
+}
+
+.ap-ll {
+  --pl: 4px;
+  --pr: 4px;
+  --pv: 5px;
+  padding: var(--pv) var(--pr) var(--pv) var(--pl);
+  font-family: 'Syne', Arial, sans-serif;
+  font-weight: 700;
+  font-size: calc(clamp(20px, 5.8vw, 28px) * 1.12);
+  line-height: 1.26;
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: rgba(255, 255, 255, .3);
+  position: relative;
+  transform-origin: 0 50%;
+  contain: layout style;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent
+}
+
+.ap-ll.sync {
+  cursor: pointer
+}
+
+.ap-ll.gap {
+  min-height: .9em;
+  padding-top: 0;
+  padding-bottom: 0;
+  pointer-events: none
+}
+
+.ap-ll.sync {
+  transform: scale(.892857);
+  transition: transform .7s cubic-bezier(.22, 1, .36, 1)
+}
+
+.ap-ll.sync.on {
+  transform: scale(1)
+}
+
+.ap-ll.hot {
+  will-change: transform
+}
+
+.ap-ll.hot .ap-lh {
+  will-change: opacity
+}
+
+.ap-ls {
+  color: #FFAA24
+}
+
+.ap-ll.plain {
+  --pv: 9px;
+  font-weight: 600;
+  font-size: clamp(17px, 4.6vw, 22px);
+  color: rgba(255, 255, 255, .82)
+}
+
+.ap-lnote {
+  margin: 0 0 14px;
+  font: 500 11px 'DM Mono', monospace;
+  color: var(--mut)
+}
+
+.ap.wide .ap-lyr {
+  position: relative;
+  top: auto;
+  left: auto;
+  grid-column: 2;
+  grid-row: 1;
+  width: auto;
+  height: 100%;
+  min-height: 0;
+  transform: translate3d(0, 18px, 0)
+}
+
+.ap.wide.lyr-on .ap-lyr {
+  transform: none
+}
+
+.ap.wide .ap-listwrap {
+  grid-column: 2;
+  grid-row: 1
+}
+
+.ap.wide .ap-ll {
+  font-size: calc(clamp(26px, 2.5vw, 36px) * 1.12)
+}
+
+.ap.wide .ap-ll.plain {
+  font-size: clamp(20px, 1.8vw, 26px)
+}
+
+.ap-listwrap {
+  transition: opacity .3s ease .42s, visibility 0s
+}
+
+.ap.lyr-on .ap-listwrap {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .1s ease, visibility 0s linear .1s
+}
+
+.ap:not(.wide):not(.lyr-on) .ap-lyr,
+.ap.lyr-on:not(.wide) .ap-listwrap {
+  transition: none
+}
+
+.ap.lyr-on .ap-topwrap {
+  display: none
+}
+
+.ap.lyr-on:not(.wide) .ap-scroll {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+  column-gap: 14px;
+  align-items: center;
+  align-content: stretch;
+  overflow: hidden;
+  padding-top: 16px;
+  padding-left: max(18px, calc((100% - 520px) / 2));
+  padding-right: max(18px, calc((100% - 520px) / 2))
+}
+
+@media (min-width: 600px) and (min-height: 700px) {
+  .ap.lyr-on:not(.wide) .ap-scroll {
+    padding-left: max(18px, calc((100% - 560px) / 2));
+    padding-right: max(18px, calc((100% - 560px) / 2))
+  }
+}
+
+.ap.lyr-on:not(.wide) .ap-main {
+  display: contents
+}
+
+.ap.lyr-on:not(.wide) .ap-artbox {
+  grid-area: 1 / 1;
+  width: 58px;
+  height: 58px;
+  aspect-ratio: auto;
+  margin: 0
+}
+
+.ap.lyr-on:not(.wide) .ap-art {
+  width: calc(58px * min(var(--ar, 1), 1));
+  height: calc(58px * min(1 / var(--ar, 1), 1));
+  aspect-ratio: var(--ar, 1);
+  border-radius: 14px
+}
+
+.ap.lyr-on:not(.wide) .ap-eq {
+  bottom: 5px;
+  height: 9px;
+  gap: 2px
+}
+
+.ap.lyr-on:not(.wide) .ap-eq i {
+  width: 2px;
+  border-radius: 1px
+}
+
+.ap:not(.wide) .ap-artbox,
+.ap:not(.wide) .ap-info,
+.ap:not(.wide) .ap-seekrow,
+.ap:not(.wide) .ap-ctl,
+.ap:not(.wide) .ap-ctl2 {
+  position: relative;
+  z-index: 4
+}
+
+.ap.lyr-on:not(.wide) .ap-info {
+  grid-area: 1 / 2;
+  min-width: 0;
+  min-height: 0;
+  text-align: left
+}
+
+.ap.lyr-on.short:not(.wide) .ap-info {
+  grid-area: 1 / 1 / 2 / 3
+}
+
+.ap.lyr-on:not(.wide) .ap-title {
+  -webkit-line-clamp: 1;
+  line-clamp: 1
+}
+
+.ap.lyr-on:not(.wide) .ap-album {
+  margin-bottom: 0
+}
+
+.ap.lyr-on:not(.wide) .ap-info:has(.ap-artist:empty) .ap-title {
+  margin-bottom: 0
+}
+
+.ap.lyr-on:not(.wide) .ap-seekrow {
+  grid-area: 3 / 1 / 4 / 3;
+  width: 100%
+}
+
+.ap.lyr-on:not(.wide) .ap-ctl {
+  grid-area: 4 / 1 / 5 / 3
+}
+
+.ap.lyr-on:not(.wide) .ap-ctl2 {
+  grid-area: 5 / 1 / 6 / 3;
+  margin-bottom: 0
+}
+
+.ap.lyr-on:not(.wide) .ap-lyr {
+  grid-area: 2 / 1 / 3 / 3;
+  inset: 0;
+  width: auto;
+  height: auto
+}
+
+.ap.lyr-on:not(.wide) .ap-listwrap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: max(18px, calc((100% - 520px) / 2));
+  width: min(calc(100% - 36px), 520px);
+  min-height: 0;
+  overflow: hidden
+}
+
+.ap.lyr-int.lyr-on .ap-lyr {
+  transition: opacity .2s ease, transform .7s cubic-bezier(.22, 1, .36, 1), visibility 0s
+}
+
+@media (min-width: 600px) and (min-height: 700px) {
+  .ap.lyr-on:not(.wide) .ap-listwrap {
+    left: max(18px, calc((100% - 560px) / 2));
+    width: min(calc(100% - 36px), 560px)
+  }
+
+  .ap:not(.wide) .ap-lyr {
+    left: max(18px, calc((100% - 560px) / 2));
+    width: min(calc(100% - 36px), 560px)
+  }
+}
+
+.ap.lyr-on.short:not(.wide) .ap-scroll {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  grid-template-rows: minmax(0, 1fr) auto auto auto;
+  column-gap: 18px;
+  padding-top: 12px;
+  padding-left: 24px;
+  padding-right: 24px
+}
+
+.ap.lyr-on.short:not(.wide) .ap-info {
+  grid-area: 1 / 1;
+  align-self: end
+}
+
+.ap.lyr-on.short:not(.wide) .ap-seekrow {
+  grid-area: 2 / 1
+}
+
+.ap.lyr-on.short:not(.wide) .ap-ctl {
+  grid-area: 3 / 1
+}
+
+.ap.lyr-on.short:not(.wide) .ap-ctl2 {
+  grid-area: 4 / 1
+}
+
+.ap.lyr-on.short:not(.wide) .ap-lyr {
+  grid-area: 1 / 2 / 5 / 3
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .ap-lbtn,
+  .ap-lbtn.show,
+  .ap .ap-lyr,
+  .ap.lyr-on .ap-lyr,
+  .ap-listwrap,
+  .ap.lyr-on .ap-listwrap,
+  .ap-lines,
+  .ap-ll {
+    transition: none
+  }
+}
+
+.ap-lh {
+  position: absolute;
+  left: var(--pl);
+  right: var(--pr);
+  top: var(--pv);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .45s ease
+}
+
+.ap-ll.on .ap-lh {
+  opacity: 1;
+  transition: opacity .2s linear
+}
+
+.ap-w {
+  --q: 0;
+  --fa: 52px;
+  --fb: 14px;
+  --fc: 18px;
+  --e: calc(0px - var(--fc) + (100% + var(--fa) + var(--fc)) * var(--q));
+  color: transparent;
+  background-image: linear-gradient(90deg, #FF9500 0, #FFAA24 calc(var(--e) - var(--fa)), #FFD18A calc(var(--e) - var(--fb)), rgba(255, 209, 138, 0) calc(var(--e) + var(--fc)));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-box-decoration-break: slice;
+  box-decoration-break: slice
+}
+
+.ap-w {
+  --fa: 26px;
+  --fb: 7px;
+  --fc: 9px
+}
+
+.ap-ll.v2 {
+  text-align: right;
+  transform-origin: 100% 50%
+}
+
+.ap-ll.bg {
+  font-size: .72em;
+  font-weight: 600
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-lh,
+  .ap-ll {
+    transition: none
+  }
+}
+
+.ap:not(.wide) .ap-info {
+  z-index: 6
+}
+
+.ap.lyr-on:not(.wide) .ap-art {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .55), 0 0 0 1px rgba(245, 166, 35, .08)
+}
+
+.ap.lyr-on:not(.wide):not(.playing) .ap-art {
+  box-shadow: 0 2px 7px rgba(0, 0, 0, .5), 0 0 0 1px rgba(245, 166, 35, .08)
+}
+
+.ap:not(.wide) .ap-title,
+.ap:not(.wide) .ap-artist,
+.ap:not(.wide) .ap-album,
+.ap:not(.wide) .ap-seekrow,
+.ap:not(.wide) .ap-ctl,
+.ap:not(.wide) .ap-ctl2 {
+  will-change: translate
+}
+
+.ap-eq {
+  transform-origin: 50% 100%
+}

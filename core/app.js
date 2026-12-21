@@ -1,6 +1,6 @@
 var cur = "", all = [], ct = null, vPath = "";
 var selMode = false, selected = new Set();
-var moveDest = "", moveItems = [];
+var moveDest = "", moveItems = [], _moveCrumb = "";
 var driveLabel = "D:";
 var _allDrives = [];
 var _nav = false, _navSeq = 0, _listCtl = null;
@@ -10,7 +10,10 @@ var _viewerPop = false;
 var _navIndex = 0, _navWant = null, _moveHist = false, _renameHist = false;
 
 sessionStorage.removeItem("leo_token");
-function handle401() { location.href = "/login"; }
+function handle401() { location.replace("/login"); }
+window.addEventListener("pageshow", function (e) {
+  if (e.persisted) apiFetch(api("/api/ping"), { cache: "no-store" }).catch(function () { });
+});
 
 var leoAnalyzer = (function () {
   var probes, elements, expires, lastScan, lastEnd, drive, samples, slowUntil, failedUntil, mediaError;
@@ -154,7 +157,7 @@ function apiFetch(url, opts) {
 
 function logout() {
   apiFetch(api("/api/logout"), { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
-    .then(function (r) { if (!r.ok) throw new Error(); location.href = "/login"; })
+    .then(function (r) { if (!r.ok) throw new Error(); location.replace("/login"); })
     .catch(function () { alert("Logout was not confirmed. Reconnect and try again."); });
 }
 
@@ -196,16 +199,16 @@ function protBlock(paths, verb) {
   if (bad.length) guardToast({ bad: bad, blocked: blocked }, verb);
   return bad.length > 0;
 }
-async function guardCheck(paths) {
+async function guardCheck(paths, op, remote) {
   var blocked = {}, rest = [];
   paths.forEach(function (p) {
-    var it = itemAt(p);
+    var it = remote ? null : itemAt(p);
     if (it && it.prot) blocked[p] = it.prot; else rest.push(p);
   });
   if (rest.length) {
     try {
       var d = await (await apiFetch(api("/api/guard"), {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: rest })
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: rest, op: op || "" })
       })).json();
       var b = (d && d.blocked) || {};
       Object.keys(b).forEach(function (k) { blocked[k] = b[k]; });
@@ -504,14 +507,23 @@ function cancelFolderLoads() {
     im.onload = im.onerror = null; im.removeAttribute("srcset"); im.style.visibility = "hidden"; im.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"; });
   _rItems = []; _rPos = 0;
 }
+function resetSearch() {
+  var i = document.getElementById("sqi"); if (!i) return;
+  clearTimeout(_filterT);
+  if (i.value) { i.value = ""; }
+  syncSq();
+}
 async function loadAnim(p, dir) {
   cancelFolderLoads();
+  hCtx(); hCtxMulti();
+  closeDriveMenu();
   var my = ++_navSeq; _nav = true;
   var pg = document.getElementById("page");
   pg.style.cssText = "transition:opacity .14s;opacity:0;overflow:hidden";
   await wait(140);
   if (my !== _navSeq) return;
   pg.style.cssText = "transition:none;opacity:0;overflow:hidden";
+  resetSearch();
   await loadNoHistory(p);
   if (my !== _navSeq) return;
   pg.style.cssText = "transition:opacity .18s;opacity:1;overflow:hidden";
@@ -558,8 +570,9 @@ async function loadNoHistory(p, quiet, force) {
   var ctl = _listCtl = new AbortController();
   if (!quiet) document.getElementById("grid").innerHTML = '<div class="empty"><i class="bi bi-hourglass-split"></i><p>Loading...</p></div>';
   try {
-    var d = await (await apiFetch(api("/api/files?path=" + encodeURIComponent(p)), { cache: "no-store", signal: ctl.signal })).json();
+    var d = await (await apiFetch(api("/api/files?path=" + encodeURIComponent(p) + (quiet && !force ? "" : "&fresh=1")), { cache: "no-store", signal: ctl.signal })).json();
     if (seq !== _loadSeq) return;
+    if (!quiet || force) refreshDrives();
     var sig = listSig(p, d.items);
     fvSet(p, d.items); if (quiet && !force && sig === _listSig) { all = d.items || []; return; }
     _listSig = sig;
@@ -690,7 +703,7 @@ function ftime(sec) {
   return " · ETA " + Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m";
 }
 
-var TH = { io: null, queue: [], run: [], busy: { i: 0, v: 0, a: 0 }, lim: { i: 4, v: 2, a: 6 }, total: 6, gen: 0 };
+var TH = { io: null, queue: [], run: [], busy: { i: 0, v: 0, a: 0 }, lim: { i: 4, v: 2, a: 6 }, total: 5, gen: 0, hold: 0 };
 function thBusy() { return TH.busy.i + TH.busy.v + TH.busy.a; }
 function thScore(el) {
   var r = el.getBoundingClientRect(), h = window.innerHeight || 800;
@@ -711,13 +724,31 @@ function thFree(t) {
 }
 function thDone(t) { if (thFree(t)) { t.state = 3; thPump(); } }
 function thCancel(t) {
-  if (t.kind === "a" || !t.img || !thFree(t)) return;
-  try { t.img.removeAttribute("src"); } catch (e) { }
+  if (!thFree(t)) return;
+  if (t.kind === "a") { t.attempt++; clearTimeout(t.retry); }
+  if (t.img) { t.img.removeAttribute("src"); if (t.kind === "a") { t.img.remove(); t.img = null; } }
   t.state = 0; thPump();
+}
+function thHold(on) {
+  if (on) {
+    if (TH.hold) return;
+    TH.hold = 1;
+    TH.run.slice().forEach(thCancel);
+    return;
+  }
+  if (!TH.hold) return;
+  TH.hold = 0;
+  [].forEach.call(document.querySelectorAll(".thumb[data-w]"), function (el) {
+    var t = el._th;
+    if (!t || t.gen !== TH.gen || t.state !== 0) return;
+    if (TH.io) { TH.io.unobserve(el); TH.io.observe(el); }
+    else { t.state = 1; TH.queue.push(t); }
+  });
+  thPump();
 }
 function thPump() {
   for (;;) {
-    if (thBusy() >= TH.total) return;
+    if (TH.hold || thBusy() >= TH.total) return;
     var best = -1, bs = 1e12, i, t, s;
     for (i = 0; i < TH.queue.length; i++) {
       t = TH.queue[i];
@@ -727,10 +758,10 @@ function thPump() {
       if (s < bs) { bs = s; best = i; }
     }
     if (best < 0) return;
-    t = TH.queue.splice(best, 1)[0];
-    t.state = 2; TH.busy[t.kind]++; TH.run.push(t);
-    if (t.kind === "a") t.start(function () { thDone(t); });
-    else t.img.setAttribute("src", t.img.getAttribute("data-src"));
+    const task = TH.queue.splice(best, 1)[0];
+    task.state = 2; TH.busy[task.kind]++; TH.run.push(task);
+    if (task.kind === "a") task.start(function () { thDone(task); });
+    else task.img.setAttribute("src", task.img.getAttribute("data-src"));
   }
 }
 function thSeen(el, near) {
@@ -755,7 +786,7 @@ function thWatch(grid) {
     var im = tile.querySelector("img[data-src]"), t = null;
     if (im) t = { el: tile, img: im, kind: im.getAttribute("data-k") === "v" ? "v" : "i", state: 0, gen: TH.gen };
     else if (tile.classList.contains("aud")) {
-      t = { el: tile, kind: "a", state: 0, gen: TH.gen, start: function (done) { audTile(tile, done); } };
+      t = { el: tile, kind: "a", state: 0, gen: TH.gen, attempt: 0, start: function (done) { audTile(this, done); } };
     }
     tile.setAttribute("data-w", "1");
     if (!t) return;
@@ -843,27 +874,36 @@ function renderMore(first) {
 }
 
 function audWatch(grid) { thWatch(grid); }
-function audTile(thumb, done) {
-  var item = thumb.closest(".item"); if (!item) { if (done) done(); return; }
+function audTile(task, done) {
+  var thumb = task.el, attempt = ++task.attempt;
+  var item = thumb.closest(".item"), host = thumb.querySelector(".thumb-in");
+  if (!item || !host) { done(); return; }
   var path = item.getAttribute("data-path");
+  function current() {
+    return task.gen === TH.gen && task.attempt === attempt && task.state === 2;
+  }
+  function cover(tries) {
+    if (!current()) return;
+    if (!thumb.isConnected) { done(); return; }
+    var im = task.img = new Image();
+    im.className = "cov"; im.decoding = "async";
+    im.onload = function () { if (current()) { im.classList.add("ok"); done(); } };
+    im.onerror = function () {
+      if (!current()) return;
+      im.remove(); task.img = null;
+      if (tries < 3) task.retry = setTimeout(function () { cover(tries + 1); }, 1200 * (tries + 1));
+      else done();
+    };
+    host.appendChild(im);
+    im.src = api("/api/cover?w=240&path=" + encodeURIComponent(path) + fvq(path) + (tries ? "&r=" + tries : ""));
+  }
   apFetchMeta(path).then(function (m) {
-    if (!thumb.isConnected || !m) { if (done) done(); return; }
-    if (m.unsupported) { item.classList.add("unsup"); if (done) done(); return; }
-    if (m.cover || m.probeCover) audCover(thumb, path, 0, done);
-    else if (done) done();
+    if (!current()) return;
+    if (!thumb.isConnected || !m) { done(); return; }
+    if (m.unsupported) { item.classList.add("unsup"); done(); }
+    else if (m.cover || m.probeCover) cover(0);
+    else done();
   });
-}
-function audCover(thumb, path, tries, done) {
-  var host = thumb.querySelector(".thumb-in"); if (!host) { if (done) done(); return; }
-  var im = new Image(), fin = function () { if (done) { var d = done; done = null; d(); } };
-  im.className = "cov"; im.decoding = "async";
-  im.onload = function () { im.classList.add("ok"); fin(); };
-  im.onerror = function () {
-    im.remove(); fin();
-    if (tries < 3 && thumb.isConnected) setTimeout(function () { if (thumb.isConnected) audCover(thumb, path, tries + 1); }, 1200 * (tries + 1));
-  };
-  host.appendChild(im);
-  im.src = api("/api/cover?w=240&path=" + encodeURIComponent(path) + fvq(path) + (tries ? "&r=" + tries : ""));
 }
 
 function audPopup(m) {
@@ -966,7 +1006,7 @@ function bread() {
     + '</span>'
     : '<span class="drive-chip"><i class="bi bi-hdd-fill" style="font-size:9px"></i> ' + esc(driveLabel) + '</span>';
 
-  var h = '<span class="crumb' + (cur === "" ? " active" : "") + '" data-k="root|' + esc(driveLabel) + '|' + (multi ? 1 : 0) + '" onclick="load(\'\')">'
+  var h = '<span class="crumb' + (cur === "" ? " active" : "") + '" data-k="root|' + esc(driveLabel) + '|' + (multi ? 1 : 0) + '" onclick="load(\'\')" oncontextmenu="showCrumbCtx(event,\'\')">'
     + '<i class="bi bi-house-door-fill"></i> Root'
     + chipHtml
     + '</span>';
@@ -975,7 +1015,7 @@ function bread() {
     var p = parts[i]; acc = acc ? acc + "/" + p : p;
     var pa = esc(acc.replace(/'/g, "\\'"));
     h += '<span class="bread-sep" data-k="sep' + i + '"><i class="bi bi-chevron-right"></i></span>';
-    h += '<span class="crumb' + (i === parts.length - 1 ? " active" : "") + '" data-k="p|' + esc(acc) + '" onclick="load(\'' + pa + '\')">' + esc(p) + '</span>';
+    h += '<span class="crumb' + (i === parts.length - 1 ? " active" : "") + '" data-k="p|' + esc(acc) + '" onclick="load(\'' + pa + '\')" oncontextmenu="showCrumbCtx(event,\'' + pa + '\')">' + esc(p) + '</span>';
   }
   var ind = el.querySelector(".bread-ind"), first = !ind;
   if (!ind) { ind = document.createElement("span"); ind.className = "bread-ind snap"; el.appendChild(ind); }
@@ -1026,10 +1066,32 @@ function clearSearch() {
 }
 window.addEventListener("pageshow", syncSq);
 
+function closeDriveMenu(m) {
+  m = m || document.getElementById("drive-menu");
+  if (!m || m._closing) return;
+  m._closing = true;
+  m.classList.add("closing");
+  setTimeout(function () { m.remove(); }, 160);
+}
+function applyDrives(list) {
+  _allDrives = list || [];
+  var a = _allDrives.filter(function (x) { return x.active; })[0];
+  if (a && a.total > 0) renderDisk({ total: a.total, used: a.used, free: a.free }, a.letter);
+  bread();
+  var m = document.getElementById("drive-menu");
+  if (m && !m._closing && m._fill) m._fill();
+}
+function refreshDrives() {
+  return apiFetch(api("/api/drives")).then(function (r) { return r.json(); }).then(function (d) {
+    applyDrives(d && d.drives);
+  }).catch(function () { });
+}
+function refreshDisk() { return refreshDrives(); }
 function toggleDriveMenu(e) {
   e.stopPropagation();
   var existing = document.getElementById("drive-menu");
-  if (existing) { existing.remove(); return; }
+  if (existing && !existing._closing) { closeDriveMenu(existing); return; }
+  if (existing) existing.remove();
 
   var menu = document.createElement("div");
   menu.id = "drive-menu";
@@ -1041,26 +1103,31 @@ function toggleDriveMenu(e) {
     return parseFloat((b / Math.pow(k, i)).toFixed(1)) + " " + s[i];
   }
 
-  _allDrives.forEach(function (drv) {
-    var pct = drv.total > 0 ? Math.round((drv.used / drv.total) * 100) : 0;
-    var col = pct > 85 ? "var(--dan)" : pct > 60 ? "var(--acc)" : "var(--ok)";
-    var item = document.createElement("div");
-    item.className = "drive-item" + (drv.active ? " drive-item-active" : "");
-    item.innerHTML =
-      '<div class="drive-item-top">'
-      + '<i class="bi bi-hdd-fill" style="color:' + (drv.active ? "var(--acc)" : "var(--mut)") + ';font-size:14px"></i>'
-      + '<span class="drive-item-letter">' + esc(drv.letter) + '</span>'
-      + (drv.active ? '<span class="drive-item-badge">Root</span>' : '')
-      + '<span class="drive-item-free" style="color:' + col + '">' + fmtSize(drv.free) + ' free</span>'
-      + '</div>'
-      + (drv.total > 0
-        ? '<div class="drive-item-track"><div class="drive-item-fill" style="width:' + pct + '%;background:' + col + '"></div></div>'
-        : '');
-    if (!drv.active) {
-      item.onclick = function () { switchDrive(drv.letter); };
-    }
-    menu.appendChild(item);
-  });
+  function fill() {
+    menu.innerHTML = "";
+    _allDrives.forEach(function (drv) {
+      var pct = drv.total > 0 ? Math.round((drv.used / drv.total) * 100) : 0;
+      var col = pct > 85 ? "var(--dan)" : pct > 60 ? "var(--acc)" : "var(--ok)";
+      var item = document.createElement("div");
+      item.className = "drive-item" + (drv.active ? " drive-item-active" : "");
+      item.innerHTML =
+        '<div class="drive-item-top">'
+        + '<i class="bi bi-hdd-fill" style="color:' + (drv.active ? "var(--acc)" : "var(--mut)") + ';font-size:14px"></i>'
+        + '<span class="drive-item-letter">' + esc(drv.letter) + '</span>'
+        + (drv.active ? '<span class="drive-item-badge">Root</span>' : '')
+        + '<span class="drive-item-free" style="color:' + col + '">' + fmtSize(drv.free) + ' free</span>'
+        + '</div>'
+        + (drv.total > 0
+          ? '<div class="drive-item-track"><div class="drive-item-fill" style="width:' + pct + '%;background:' + col + '"></div></div>'
+          : '');
+      item.onclick = function () {
+        if (drv.active) { closeDriveMenu(menu); reload(); refreshDisk(); }
+        else switchDrive(drv.letter);
+      };
+      menu.appendChild(item);
+    });
+  }
+  fill();
 
   var chip = e.currentTarget;
   var rect = chip.getBoundingClientRect();
@@ -1068,16 +1135,18 @@ function toggleDriveMenu(e) {
   menu.style.left = rect.left + "px";
   document.body.appendChild(menu);
 
+  menu._fill = fill;
+  refreshDrives();
+
   setTimeout(function () {
     document.addEventListener("click", function _close(ev) {
-      if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener("click", _close); }
+      if (!menu.contains(ev.target)) { closeDriveMenu(menu); document.removeEventListener("click", _close); }
     });
   }, 0);
 }
 
 async function switchDrive(letter) {
-  var menu = document.getElementById("drive-menu");
-  if (menu) menu.remove();
+  closeDriveMenu();
   try {
     var d = await (await apiFetch(api("/api/setdrive"), {
       method: "POST",
@@ -1099,6 +1168,28 @@ async function switchDrive(letter) {
   } catch (e) { toast("Drive switch failed: " + e.message, "er"); }
 }
 
+var CTX_PARTS = ["ctx-view", "ctx-dl", "ctx-sep1", "ctx-rename", "ctx-mv", "ctx-pr", "ctx-sel", "ctx-sep2", "ctx-del"];
+function ctxShape(kind, nm, isDir) {
+  var show = {};
+  if (kind === "root") show = { "ctx-dl": 1, "ctx-pr": 1 };
+  else if (kind === "crumb") show = { "ctx-dl": 1, "ctx-sep1": 1, "ctx-rename": 1, "ctx-mv": 1, "ctx-pr": 1, "ctx-sep2": 1, "ctx-del": 1 };
+  else {
+    CTX_PARTS.forEach(function (id) { show[id] = 1; });
+    if (isDir || !isView(nm)) delete show["ctx-view"];
+  }
+  CTX_PARTS.forEach(function (id) { document.getElementById(id).style.display = show[id] ? "" : "none"; });
+}
+function showCrumbCtx(e, fp) {
+  e.preventDefault(); e.stopPropagation();
+  hCtx(); hCtxMulti();
+  var top = fp === "";
+  ct = { nm: top ? driveLabel.replace(/:$/, "") : fp.split("/").pop(), isDir: true, fp: fp, crumb: true };
+  ctxShape(top ? "root" : "crumb");
+  var m = document.getElementById("ctx");
+  m.style.left = Math.max(8, Math.min(e.clientX, innerWidth - 175)) + "px";
+  m.style.top = Math.max(8, Math.min(e.clientY, innerHeight - (top ? 120 : 265))) + "px";
+  m.classList.add("show");
+}
 function showCtx(e, nm, isDir, fp) {
   e.preventDefault(); e.stopPropagation();
   hCtx(); hCtxMulti();
@@ -1111,8 +1202,7 @@ function showCtx(e, nm, isDir, fp) {
     m.style.top = Math.min(e.clientY, innerHeight - 225) + "px";
     m.classList.add("show");
   } else {
-    document.getElementById("ctx-view").style.display = (isDir || !isView(nm)) ? "none" : "flex";
-    document.getElementById("ctx-rename").style.display = "flex";
+    ctxShape("item", nm, isDir);
     var m = document.getElementById("ctx");
     m.style.left = Math.min(e.clientX, innerWidth - 175) + "px";
     m.style.top = Math.min(e.clientY, innerHeight - 265) + "px";
@@ -1129,13 +1219,13 @@ function cView() { if (ct && !ct.isDir && isView(ct.nm)) { if (isAud(ct.nm)) ope
 async function cRename() {
   hCtx();
   if (!ct) return;
-  var nm = ct.nm, fp = ct.fp;
-  var g = await guardCheck([fp]);
+  var nm = ct.nm, fp = ct.fp, crumb = !!ct.crumb;
+  var g = await guardCheck([fp], "rename", crumb);
   if (g.bad.length) { guardToast(g, "rename"); return; }
-  showRename(nm);
+  showRename(nm, crumb ? fp : undefined);
 }
 function cProps() { if (ct) showProps([ct.fp]); hCtx(); }
-function cMove() { showMoveModal(ct ? ct.fp : null); hCtx(); }
+function cMove() { showMoveModal(ct ? ct.fp : null, !!(ct && ct.crumb)); hCtx(); }
 function cDl() {
   if (!ct) return;
   hCtx();
@@ -1148,11 +1238,23 @@ function cDl() {
 async function cDel() {
   hCtx();
   if (!ct) return;
-  var fp = ct.fp, nm = ct.nm;
-  var g = await guardCheck([fp]);
+  var fp = ct.fp, nm = ct.nm, crumb = !!ct.crumb;
+  var g = await guardCheck([fp], undefined, crumb);
   if (g.bad.length) { guardToast(g, "delete"); return; }
   if (!confirm("Delete \"" + nm + "\"?")) return;
+  if (crumb) { load(folderParent(fp)); await waitFolder(folderParent(fp), nm); }
   softDelete([fp], "Deleted \"" + nm + "\"");
+}
+function waitFolder(par, nm) {
+  return new Promise(function (res) {
+    var t0 = Date.now();
+    (function poll() {
+      var ready = cur === par && all.some(function (x) { return x.name === nm; });
+      if (ready) { setTimeout(res, 380); return; }
+      if (Date.now() - t0 > 4000) { res(); return; }
+      setTimeout(poll, 60);
+    })();
+  });
 }
 
 var TOAST_MS = 2000, UNDO_TOAST_MS = 4000;
@@ -1610,24 +1712,25 @@ async function viewerCopyLink() {
   }
 }
 
-async function showMoveModal(itemPath) {
+async function showMoveModal(itemPath, crumb) {
   var want = itemPath ? [itemPath] : [...selected];
   if (!want.length) { toast("Nothing selected", "er"); return; }
-  var g = await guardCheck(want);
+  var g = await guardCheck(want, undefined, !!crumb);
   if (g.bad.length) {
     guardToast(g, "move");
     if (!itemPath) deselectPaths(g.bad);
     if (!g.ok.length) return;
   }
   moveItems = g.ok;
+  _moveCrumb = crumb ? itemPath : "";
   if (!_moveHist) {
     _moveHist = true;
     history.pushState({ path: cur, leoNav: true, navIndex: _navIndex, move: 1 }, "", location.href);
   }
-  moveDest = cur;
+  moveDest = crumb ? folderParent(itemPath) : cur;
   var srch = document.getElementById("move-search"); if (srch) srch.value = "";
   var nf = document.getElementById("move-new-folder"); if (nf) nf.value = "";
-  loadMoveList(cur);
+  loadMoveList(moveDest);
   document.getElementById("moveov").classList.add("show");
 }
 var _moveAllDirs = [];
@@ -1712,7 +1815,7 @@ async function mkDirInMove() {
 }
 
 async function doMove() {
-  var dest = moveDest;
+  var dest = moveDest, crumbMove = _moveCrumb;
   if (!moveItems.length) { closeMoveModal(); return; }
   try {
     var r = await apiFetch(api("/api/move"), {
@@ -1736,7 +1839,7 @@ async function doMove() {
     }
     toast(msg, errors.length ? "er" : "ok", errors.length ? { ms: 4000, wrap: true } : undefined);
     var selectionCleared = false;
-    if (d.moved > 0 && dest !== cur) {
+    if (!crumbMove && d.moved > 0 && dest !== cur) {
       var gone = false;
       var viewing = document.getElementById("viewer").classList.contains("show");
       var movedSet = pathSet(movedPaths);
@@ -1758,6 +1861,7 @@ async function doMove() {
     }
     if (!selectionCleared) clearSelection();
     closeMoveModal();
+    if (crumbMove && d.moved > 0) load(folderParent(crumbMove));
   } catch (e) { toast(e.message, "er"); }
 }
 function closeMoveModal(fromPop) {
@@ -2042,15 +2146,15 @@ function xfPaintJob(j, now) {
   if (r.rs._on !== rs) { r.rs._on = rs; r.rs.classList.toggle("on", rs); var t = rs ? "Resume" : "Pause"; r.rs.title = t; r.rs.setAttribute("aria-label", t); }
   if (r.rs._vis !== vis) { r.rs._vis = vis; r.rs.classList.toggle("off", !vis); }
   if (j.meter) {
-    var s = j.samples;
+    var s = j.samples, speedBytes = j.kind === "up" ? j.sentBytes : j.bytes;
     if (!s.length) { j.runAt = now; j.runB0 = j.bytes; j.eta = NaN; j.etaAt = now; j.l = []; }
-    s.push([now, j.bytes]);
+    s.push([now, speedBytes]);
     j.l.push([now, j.bytes]);
     var wnd = j.kind === "up" ? 12000 : 6000;
     while (s.length > 2 && now - s[0][0] > wnd) s.shift();
     while (j.l.length > 2 && now - j.l[0][0] > 15000) j.l.shift();
     var dt = (now - s[0][0]) / 1000;
-    var win = dt > 0.4 ? Math.max(0, (j.bytes - s[0][1]) / dt) : j.sp;
+    var win = dt > 0.4 ? Math.max(0, (speedBytes - s[0][1]) / dt) : j.sp;
     j.sp = j.sp ? j.sp * 0.6 + win * 0.4 : win;
     if (j.bytes !== j.lastBytes) { j.lastBytes = j.bytes; j.lastMove = now; }
     var ld = (now - j.l[0][0]) / 1000, lw = ld > 1 ? (j.bytes - j.l[0][1]) / ld : j.sp;
@@ -2154,7 +2258,7 @@ function startUpload(list, dir) {
   }
 
   var j = {
-    kind: "up", dir: dir, drive: drivePin, list: list, idx: 0, ok: 0, fail: 0, paths: [], tops: {}, total: 0, prev: 0, bytes: 0,
+    kind: "up", dir: dir, drive: drivePin, list: list, idx: 0, ok: 0, fail: 0, paths: [], tops: {}, total: 0, prev: 0, bytes: 0, sentBytes: 0,
     xhr: null, cancelled: false, lost: false, started: false, state: "queued", lastProg: Date.now(), nm: "",
     meter: true, plain: "Queued \u00b7 starts automatically", meterOn: false, pct: 0,
     where: xfPlace(dir), msg: "Queued · " + cnt(list.length, "file")
@@ -2463,6 +2567,7 @@ function uploadOne(j) {
   function send(tk) {
     if (!alive() || j.paused) { upTurnDone(tk); return; }
     var end = Math.min(size, acked + upPartSize()), xhr = new XMLHttpRequest(), dog = 0, t0 = Date.now();
+    var sentBefore = j.sentBytes;
     j.xhr = xhr; j.chunking = true;
     xhr.addEventListener("loadend", function () { clearInterval(dog); upTurnDone(tk); });
     dog = setInterval(function () {
@@ -2476,6 +2581,7 @@ function uploadOne(j) {
 
     xhr.upload.addEventListener("progress", function (e) {
       if (j.xhr !== xhr) return;
+      j.sentBytes = sentBefore + e.loaded;
       j.cur = acked + e.loaded;
       var b = j.prev + j.cur;
       if (b > j.bytes) j.bytes = b;
@@ -2490,6 +2596,7 @@ function uploadOne(j) {
         if (!d || !d.success) { finish(false, (d && d.error) || "unreadable server reply"); return; }
         tries = 0; hard = 0; j.xhr = null; lastGood = Date.now(); j.pauseToast = false;
         var dtp = (Date.now() - t0) / 1000;
+        j.sentBytes = sentBefore + (end - acked);
         if (dtp > 0.05 && end > acked) { var v = (end - acked) / dtp; _upLink = _upLink ? _upLink * 0.6 + v * 0.4 : v; }
         acked = typeof d.received === "number" ? d.received : end;
         j.cur = acked; j.bytes = Math.max(j.bytes, j.prev + acked); j.lastProg = Date.now(); j.stalls = 0;
@@ -2707,7 +2814,9 @@ async function mkDir() {
   closeMk();
   if (d.success) { toast("Folder created!", "ok"); reload(); } else toast(d.error || "Error", "er", { wrap: true, ms: 4000 });
 }
-function showRename(nm) {
+function showRename(nm, cfp) {
+  var rov = document.getElementById("rnov");
+  if (cfp === undefined) delete rov.dataset.cfp; else rov.dataset.cfp = cfp;
   if (!_renameHist) {
     _renameHist = true;
     history.pushState({ path: cur, leoNav: true, navIndex: _navIndex, rename: 1 }, "", location.href);
@@ -2726,17 +2835,20 @@ function closeRename(fromPop) {
   }
 }
 async function doRename() {
-  var orig = document.getElementById("rnov").dataset.orig;
+  var orig = document.getElementById("rnov").dataset.orig, cfp = document.getElementById("rnov").dataset.cfp;
   var nw = document.getElementById("rn-input").value.trim();
   if (!nw) { flagBad(document.getElementById("rn-input"), "Name can't be empty"); return; }
   if (nw === orig) { closeRename(); return; }
-  var p = cur ? cur + "/" + orig : orig;
+  var p = cfp !== undefined ? cfp : (cur ? cur + "/" + orig : orig);
   try {
     var d = await (await apiFetch(api("/api/rename?path=" + encodeURIComponent(p)), {
       method: "PATCH", headers: { "X-New-Name": encodeURIComponent(nw) }
     })).json();
     closeRename();
-    if (d.success) { toast("Renamed!", "ok"); reload(); } else toast("Can\u2019t rename \u201c" + orig + "\u201d: " + (d.error || "Unknown error") + ".", "er", { ms: 4000, wrap: true });
+    if (d.success) {
+      toast("Renamed!", "ok");
+      if (cfp !== undefined) { var par = folderParent(cfp); load((par ? par + "/" + nw : nw) + cur.slice(cfp.length)); } else reload();
+    } else toast("Can\u2019t rename \u201c" + orig + "\u201d: " + (d.error || "Unknown error") + ".", "er", { ms: 4000, wrap: true });
   } catch (e) { closeRename(); toast(e.message, "er"); }
 }
 
@@ -3012,7 +3124,7 @@ init();
     if (e.pointerType === "mouse") return;
     var el = e.target.closest && e.target.closest(SEL);
     clearTimeout(tm); clear();
-    if (!el) return;
+    if (!el || el.matches(".pv-bar button")) return;
     cur = el; el.classList.add("tap");
   }, true);
   function release(e) {

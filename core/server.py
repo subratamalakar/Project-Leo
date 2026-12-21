@@ -1,11 +1,9 @@
-#!/usr/bin/env python3
-
-import os, stat, json, mimetypes, socket, shutil, time, zipfile, io, threading
+import os, stat, json, mimetypes, socket, select, shutil, time, zipfile, io, threading
 from collections import OrderedDict
 from typing import NamedTuple
 import hashlib, secrets, sys, queue, tempfile, subprocess, importlib
 import errno, re, math
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 sys.dont_write_bytecode = True
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -19,6 +17,7 @@ _MEDIA_DATA_KINDS = _MEDIA_KINDS
 _CACHE_OWNER = None
 _HOUSEKEEPING = set()
 _CACHE_SIZE_AT_START = None
+_CACHE_UI = None
 
 
 def _plain(st):
@@ -182,26 +181,47 @@ def _discard_owned(path, tree=False, identity=None):
         pass
 
 
-def _cache_tree_size(path):
-    total = 0
+def _pmap(fn, items):
+    items = list(items)
+    if len(items) < 48:
+        for item in items:
+            yield fn(item)
+        return
+    workers = min(24, max(6, (os.cpu_count() or 2) * 3))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="leo-cache") as pool:
+        yield from pool.map(fn, items)
+
+
+def _file_size_if_plain(path):
     try:
-        _directory(path)
-        names = os.listdir(path)
+        st = os.lstat(path)
     except OSError:
         return 0
-    for name in names:
-        child = os.path.join(path, name)
+    return st.st_size if _plain(st) and stat.S_ISREG(st.st_mode) else 0
+
+
+def _cache_tree_size(path):
+    try:
+        _directory(path)
+    except OSError:
+        return 0
+    files, stack = [], [path]
+    while stack:
+        current = stack.pop()
         try:
-            st = os.lstat(child)
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if _plain(os.lstat(entry.path)):
+                                stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            files.append(entry.path)
+                    except OSError:
+                        continue
         except OSError:
             continue
-        if not _plain(st):
-            continue
-        if stat.S_ISREG(st.st_mode):
-            total += st.st_size
-        elif stat.S_ISDIR(st.st_mode):
-            total += _cache_tree_size(child)
-    return total
+    return sum(_pmap(_file_size_if_plain, files))
 
 
 def _remove_media_entry(path):
@@ -222,6 +242,14 @@ def _remove_media_entry(path):
             except IsADirectoryError:
                 os.rmdir(path)
         return True
+    except OSError:
+        return False
+
+
+def _media_entry_ok(path):
+    try:
+        st = os.lstat(path)
+        return _owned_regular(st) and st.st_size >= _HEADER_SIZE
     except OSError:
         return False
 
@@ -264,6 +292,7 @@ def _sanitize_media_cache(preserve_paths=(), check_files=True):
             except OSError:
                 _remove_media_entry(path)
                 continue
+            pending, shard_paths = [], []
             for shard in shards:
                 shard_path = os.path.join(path, shard)
                 try:
@@ -277,6 +306,7 @@ def _sanitize_media_cache(preserve_paths=(), check_files=True):
                     files = os.listdir(shard_path)
                 except OSError:
                     continue
+                shard_paths.append(shard_path)
                 for filename in files:
                     cache_path = os.path.join(shard_path, filename)
                     cache_key = os.path.normcase(os.path.abspath(cache_path))
@@ -286,16 +316,13 @@ def _sanitize_media_cache(preserve_paths=(), check_files=True):
                         if not re.fullmatch(shard + r"[0-9a-f]{38}\.bin\.[0-9a-f]{8}\.tmp", filename):
                             unknown_bytes += _remove_unknown("media cache", cache_path, f"{name}/{shard}/{filename}")
                         continue
-                    if not check_files:
-                        continue
-                    valid = False
-                    try:
-                        st = os.lstat(cache_path)
-                        valid = _owned_regular(st) and st.st_size >= _HEADER_SIZE
-                    except OSError:
-                        pass
-                    if not valid:
-                        _remove_media_entry(cache_path)
+                    if check_files:
+                        pending.append(cache_path)
+            for cache_path, valid in zip(pending, _pmap(_media_entry_ok, pending)):
+                _cache_tick()
+                if not valid:
+                    _remove_media_entry(cache_path)
+            for shard_path in shard_paths:
                 try:
                     if not os.listdir(shard_path):
                         os.rmdir(shard_path)
@@ -498,31 +525,135 @@ def _clean_cache_artifacts(busy=False):
     _discard_owned(os.path.join(CACHE_DIR, ".write_test"))
 
 
+_CACHE_STAGES = {
+    "size": (0, 4, "measuring cache"),
+    "clean": (4, 6, "removing leftovers"),
+    "check": (6, 36, "checking cache files"),
+    "scan": (36, 84, "indexing thumbnails and covers"),
+    "prune": (84, 90, "dropping entries for missing files"),
+    "trim": (90, 98, "keeping the cache within its limit"),
+    "done": (98, 100, "finishing"),
+    "exit_trim": (0, 40, "keeping the cache within its limit"),
+    "exit_scan": (40, 92, "saving the thumbnail and cover index"),
+    "exit_done": (92, 100, "finishing"),
+}
+
+
+def _cache_file_count():
+    count = 0
+    for kind in _MEDIA_KINDS:
+        base = os.path.join(CACHE_DIR, kind)
+        try:
+            for shard in os.listdir(base):
+                try:
+                    count += len(os.listdir(os.path.join(base, shard)))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    return count
+
+
+def _cache_draw(force=False):
+    ui = _CACHE_UI
+    if ui is None or not ui["tty"]:
+        return
+    now = time.monotonic()
+    if not force and now < ui["next"]:
+        return
+    ui["next"] = now + 0.08
+    low, high, what = _CACHE_STAGES[ui["stage"]]
+    share = min(1.0, ui["n"] / ui["total"]) if ui["stage"] in ("check", "scan", "exit_scan") else 0.0
+    pct = max(ui["pct"], int(low + (high - low) * share))
+    ui["pct"] = pct
+    try:
+        cols = shutil.get_terminal_size((100, 20)).columns - 1
+    except Exception:
+        cols = 99
+    bar_w = max(8, min(24, cols - 50))
+    fill = pct * bar_w // 100
+    label = ui.get("label", "Cache check")
+    plain = f"  {label} [{'█' * fill}{'░' * (bar_w - fill)}] {pct:>3}%"
+    tail = f"  {what}"
+    if len(plain) + len(tail) >= cols:
+        tail = ""
+    line = (f"  {AMBER}{label}{RESET} {MUTED}[{RESET}{AMBER}{'█' * fill}{RESET}{MUTED}{'░' * (bar_w - fill)}]{RESET} "
+            f"{TEXT}{pct:>3}%{RESET}{MUTED}{tail}{RESET}")
+    pad = " " * max(0, cols - len(plain) - len(tail))
+    try:
+        sys.stdout.write("\r" + line + pad)
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def _cache_stage(name):
+    ui = _CACHE_UI
+    if ui is None:
+        return
+    ui["stage"] = name
+    ui["n"] = 0
+    _cache_draw(True)
+
+
+def _cache_tick():
+    ui = _CACHE_UI
+    if ui is not None:
+        ui["n"] += 1
+        _cache_draw()
+
+
 def _fresh_cache():
     global _CACHE_SIZE_AT_START
+    _cache_stage("size")
     _CACHE_SIZE_AT_START = _cache_tree_size(CACHE_DIR)
+    _cache_stage("clean")
     _clean_cache_artifacts()
+    _cache_stage("check")
     removed = _sanitize_media_cache()
     _MEDIA.quiet = True
     try:
+        _cache_stage("scan")
         _MEDIA.maintain(reconcile=True)
+        _cache_stage("prune")
         _MEDIA.prune_missing_sources()
+        _cache_stage("trim")
         _MEDIA.trim_at_start()
     finally:
         _MEDIA.quiet = False
     if removed:
         _cache_console(f"  {AMBER}⚠ Removed {_cache_size_text(removed)} of damaged Leo cache files from the persistent cache.{RESET}")
+    _cache_stage("done")
     _CACHE_SIZE_AT_START = _cache_tree_size(CACHE_DIR)
 
 
-_STARTUP = {"threads": [], "auth_err": None}
-
-
-def _startup_cache_job():
+def _cache_phase():
+    global _CACHE_UI
+    tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+    print(f"\n  {AMBER}{BOLD}◆ Cache{RESET}  {MUTED}Checking the media cache so thumbnails stay fresh and the cache stays in its size limit{RESET}", flush=True)
+    _CACHE_UI = {"tty": tty, "stage": "size", "n": 0, "total": max(1, _cache_file_count()), "pct": 0, "next": 0.0}
     try:
         _fresh_cache()
     except Exception as exc:
         _cache_console(f"  {AMBER}⚠ Cache start-up check could not finish: {exc}{RESET}")
+    finally:
+        _CACHE_UI = None
+    if tty:
+        try:
+            cols = shutil.get_terminal_size((100, 20)).columns - 1
+            sys.stdout.write("\r" + " " * cols + "\r")
+        except Exception:
+            pass
+    size = _cache_size_text(_CACHE_SIZE_AT_START or 0)
+    print(f"  {GREEN}{BOLD}✓ Cache OK{RESET} {MUTED}({size}){RESET}", flush=True)
+    global _STARTUP_NOTES
+    if _STARTUP_NOTES:
+        for line in _STARTUP_NOTES:
+            print(line, flush=True)
+        del _STARTUP_NOTES[:]
+
+
+_STARTUP = {"threads": [], "auth_err": None}
 
 
 def _startup_auth_job():
@@ -540,7 +671,7 @@ def _startup_warm_job():
 
 
 def _startup_begin():
-    for name, job in (("auth", _startup_auth_job), ("cache", _startup_cache_job), ("warm", _startup_warm_job)):
+    for name, job in (("auth", _startup_auth_job), ("warm", _startup_warm_job)):
         t = threading.Thread(target=job, name="leo-start-" + name, daemon=True)
         _HOUSEKEEPING.add(t)
         _STARTUP["threads"].append((name, t))
@@ -681,6 +812,7 @@ def _start_tmp_watchdog():
             continue
 
 _EXIT_DONE = [False]
+_CTRLC = [False]
 
 
 def _leo_exit_cleanup(fast=False):
@@ -698,6 +830,33 @@ def _leo_exit_cleanup(fast=False):
     except Exception: pass
 
 
+def _exit_with_progress():
+    global _CACHE_UI, _STARTUP_NOTES
+    tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+    print(f"\n  {AMBER}{BOLD}◆ Cache{RESET}  {MUTED}Cleaning the media cache before Leo closes{RESET}", flush=True)
+    _STARTUP_NOTES = []
+    _CACHE_UI = {"tty": tty, "stage": "exit_trim", "n": 0, "total": max(1, _cache_file_count()), "pct": 0, "next": 0.0, "label": "Cache cleanup"}
+    _cache_draw(True)
+    try:
+        _leo_exit_cleanup()
+    except BaseException:
+        pass
+    finally:
+        _CACHE_UI = None
+    if tty:
+        try:
+            cols = shutil.get_terminal_size((100, 20)).columns - 1
+            sys.stdout.write("\r" + " " * cols + "\r")
+        except Exception:
+            pass
+    try: size = _cache_size_text(_cache_tree_size(CACHE_DIR))
+    except Exception: size = "0 MB"
+    print(f"  {GREEN}{BOLD}✓ Cache OK{RESET} {MUTED}({size}){RESET}", flush=True)
+    notes, _STARTUP_NOTES = _STARTUP_NOTES or [], None
+    for line in notes:
+        print(line, flush=True)
+
+
 def _install_exit_hooks():
     import atexit, signal
     atexit.register(_leo_exit_cleanup)
@@ -713,7 +872,10 @@ def _install_exit_hooks():
             import ctypes
             _H = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
             def _ctrl(ev):
-                if ev in (0, 1): _purge_tmp_now()
+                if ev in (0, 1):
+                    if _CTRLC[0]: return 1
+                    _CTRLC[0] = True
+                    _purge_tmp_now()
                 elif ev in (2, 5, 6):
                     _t = threading.Thread(target=_leo_exit_cleanup, kwargs={"fast": True}, daemon=True)
                     _t.start(); _t.join(4.2)
@@ -739,7 +901,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, unquote, parse_qs, quote
 
-LEO_VERSION = "2.1"
+LEO_VERSION = "3.0"
 PORT = 8000
 _LOCAL_ONLY = False
 ROOT_FOLDER = "auto"
@@ -1144,6 +1306,19 @@ class _UploadNoSpace(OSError):
     pass
 
 
+def _write_upload_body(reader, destination, length, state):
+    block = memoryview(bytearray(min(262144, length)))
+    remaining = length
+    while remaining and not state["cancel"] and not state.get("abort"):
+        target = block if remaining >= len(block) else block[:remaining]
+        count = reader.readinto(target)
+        if not count:
+            break
+        destination.write(target if count == len(target) else target[:count])
+        remaining -= count
+    return remaining
+
+
 def _up_drop_conn(st):
     conn = st.get("conn")
     if conn is not None:
@@ -1275,7 +1450,7 @@ _RQ_WHAT = {
     "/": "Open Leo", "/index.html": "Open Leo", "/login": "Login page", "/login.html": "Login page",
     "/api/login": "Sign in", "/api/logout": "Sign out", "/api/files": "Browse folder", "/api/drives": "Drives",
     "/api/setdrive": "Switch drive", "/api/thumb": "Thumbnails", "/api/preview": "Previews", "/api/cover": "Album covers",
-    "/api/audiometa": "Track info", "/api/view": "View file", "/api/download": "Download",
+    "/api/audiometa": "Track info", "/api/lyrics": "Lyrics", "/api/view": "View file", "/api/download": "Download",
     "/api/zipprep": "ZIP download", "/api/zip": "ZIP download", "/api/zipget": "ZIP download",
     "/api/dlcancel": "Download cancel", "/api/upload": "Upload", "/api/upcancel": "Upload cancel",
     "/api/mkdir": "New folder", "/api/rename": "Rename", "/api/move": "Move", "/api/delete": "Delete",
@@ -1386,7 +1561,7 @@ _VIDEO_EXT = (".mkv", ".mp4", ".m4v", ".webm", ".avi", ".mov", ".ts", ".m2ts", "
 _AUDIO_EXT = (".mp3", ".flac", ".wav", ".wave", ".aiff", ".aif", ".aifc", ".bwf", ".m4a", ".aac", ".ogg", ".oga", ".opus",
               ".wma", ".alac", ".ape", ".mka", ".wv")
 _ACT_FOLLOW = frozenset(("/api/view", "/api/vastream", "/api/vsub", "/api/vsubprep", "/api/vtracks", "/api/vdiag",
-                         "/api/streamlink", "/api/preview", "/api/cover", "/api/audiometa"))
+                         "/api/streamlink", "/api/preview", "/api/cover", "/api/audiometa", "/api/lyrics"))
 _ACT_BURST = {"/api/thumb": "thumbnails", "/api/preview": "previews", "/api/cover": "covers",
               "/api/audiometa": "track info"}
 _ACT_VERB = {"watch": ("▶ Watching", "watched"), "listen": ("♪ Listening", "listened"),
@@ -2041,6 +2216,8 @@ _WIN_ROOT_SELF = {
 _WIN_ROOTS = {}
 _ROOT_ATTR = {}
 _KNOWN = None
+_KNOWN_LOCK = threading.Lock()
+_KNOWN_REGISTRY = {}
 
 
 def _has_windows(root):
@@ -2053,41 +2230,290 @@ def _has_windows(root):
     return v
 
 
-def _known_folders():
-    global _KNOWN
-    if _KNOWN is not None: return _KNOWN
-    found = {}
-    if os.name == "nt":
-        try:
-            import ctypes, uuid
-            from ctypes import wintypes
+_FALLBACK_KNOWN_IDS = (
+    "008CA0B1-55B4-4C56-B8A8-4DE4B299D3BE", "724EF170-A42D-4FEF-9F26-B60E846FBA4F",
+    "EDC0FE71-98D8-4F4A-B920-C8DC133CB165", "B2C5E279-7ADD-439F-B28C-C41FE1BBF672",
+    "7BE16610-1F7F-44AC-BFF0-83E15F2FFCA1", "7CFBEFBC-DE1F-45AA-B843-A542AC536CC9",
+    "559D40A3-A036-40FA-AF61-84CB430A4D34", "A3918781-E5F2-4890-B3D9-A7E54332328C",
+    "AB5FB87B-7CE2-4F83-915D-550846C9537B", "9E52AB10-F80D-49DF-ACB8-4330F5687855",
+    "56784854-C6CB-462B-8169-88E350ACB882", "2B0F765D-C0E9-4171-908E-08A611B84FF6",
+    "3DB40B20-2A30-4DBE-917E-771DD21DD099", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641",
+    "DBE8E08E-3053-4BBC-B183-2A7B2B191E59", "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
+    "374DE290-123F-4565-9164-39C4925E467B", "1777F761-68AD-4D8A-87BD-30B759FA33DD",
+    "054FAE61-4DD8-4787-80B6-090220C4B700", "D9DC8A3B-B784-432E-A781-5A1130A75963",
+    "BCB5256F-79F6-4CEE-B725-DC34E402FD46", "352481E8-33BE-4251-BA85-6007CAEDCF9D",
+    "1B3EA5DC-B587-4786-B4EF-BD1DC332AEAE", "BFB9D5E0-C6A9-404C-B2B2-AE6DB6AF4968",
+    "F1B32785-6FBA-4FCF-9D55-7B8E7F157091", "A520A1A4-1780-4FF6-BD18-167343C5AF16",
+    "F42EE2D3-909F-4907-8871-4C22FC0BF756", "7D83EE9B-2244-4E70-B1F5-5393042AF1E4",
+    "A0C69A99-21C8-4671-8703-7934162FCF1D", "0DDD015D-B06C-45D5-8C4C-F59713854639",
+    "35286A68-3C57-41A1-BBB1-0EAE73D76C95", "4BD8D571-6D19-48D3-BE97-422220080E43",
+    "C5ABBF53-E17F-4121-8900-86626FC2C973", "31C0DD25-9439-4F12-BF41-7FF4EDA38722",
+    "2C36C0AA-5812-4B87-BFD0-4CD0DFB19B39", "69D2CF90-FC33-4FB7-9A0C-EBB0F0FCB43C",
+    "33E28130-4E1E-4676-835A-98395C3BC3BB", "DE92C1C7-837F-4F69-A3BB-86E631204A23",
+    "9274BD8D-CFD1-41C3-B35E-B13F55A758F4", "5E6C858F-0E22-4760-9AFE-EA3317B67173",
+    "A77F5D77-2E2B-44C3-A6A2-ABA601054A51", "52A4F021-7B75-48A9-9F6B-4B87A210BC8F",
+    "AE50C081-EBD2-438A-8655-8A092E34987A", "2F8B40C2-83ED-48EE-B383-A1F157EC6F9A",
+    "C870044B-F49E-4126-A9C3-B52A1FF411E8", "AAA8D5A5-F1D6-4259-BAA8-78E7EF60835E",
+    "3EB685DB-65F9-4CF6-A03A-E3EF65729F3D", "00BCFC5A-ED94-4E48-96A1-3F6217F21990",
+    "4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4", "3B193882-D3AD-4EAB-965A-69829D1FB59F",
+    "7D1D3A04-DEBB-4115-95CF-2F29DA2920DA", "B7BEDE81-DF94-4682-A7D8-57A52620B86F",
+    "0D4C3DB6-03A3-462F-A0E6-08924C41B5D4", "7E636BFE-DFA9-4D5E-B456-D7B39851D8A9",
+    "8983036C-27C0-404B-8F08-102D10DCFD74", "A75D362E-50FC-4FB7-AC2C-A8BEAA314493",
+    "A52BBA46-E9E1-435F-B3D9-28DAA648C0F6", "767E6811-49CB-4273-87C2-20F355E1085B",
+    "24D89E24-2F19-4534-9DDE-6A6671FBB8FE", "C3F2459E-80D6-45DC-BFEF-1F769F2BE730",
+    "339719B5-8C47-4894-94C2-D8F77ADD44A6",
+    "625B53C3-AB48-4EC1-BA1F-A1EF4146FC19", "B97D20BB-F46A-4C97-BA10-5E3608430854",
+    "A63293E8-664E-48DB-A079-DF759E0509F7", "9E3995AB-1F9C-4F13-B827-48B24B6C7174",
+    "5CD7AEE2-2219-4A67-B85D-6C9CE15660CB", "BCBD3057-CA5C-4622-B42D-BC56DB0AE516",
+    "18989B1D-99B5-455B-841C-AB7C74E4DDFC",
+)
+_KNOWN_EXPLORER_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+_KNOWN_VIRTUAL = 1
+_KNOWN_PERUSER = 4
+_KNOWN_PATH_FLAGS = 0x4000
 
-            class _GUID(ctypes.Structure):
-                _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
-            shell = ctypes.WinDLL("shell32")
-            ole = ctypes.WinDLL("ole32")
-            shell.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(_GUID), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
-            shell.SHGetKnownFolderPath.restype = ctypes.c_long
-            ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
-            for name, g in (("Desktop", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"),
-                            ("Documents", "FDD39AD0-238F-46AF-ADB4-6C85480369C7"),
-                            ("Downloads", "374DE290-123F-4565-9164-39C4925E467B"),
-                            ("Music", "4BD8D571-6D19-48D3-BE97-422220080E43"),
-                            ("Pictures", "33E28130-4E1E-4676-835A-98395C3BC3BB"),
-                            ("Videos", "18989B1D-99B5-455B-841C-AB7C74E4DDFC")):
-                try:
-                    u = uuid.UUID(g)
-                    guid = _GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
-                    out = ctypes.c_void_p()
-                    if shell.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) == 0 and out.value:
-                        try: found[os.path.normcase(os.path.normpath(ctypes.wstring_at(out.value)))] = name
-                        finally: ole.CoTaskMemFree(out.value)
-                except Exception:
-                    pass
-        except Exception:
+
+def _known_registry_items(winreg, hive, path, *, values=False):
+    opened = False
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY, 0):
+        if view == 0 and opened:
+            break
+        try:
+            with winreg.OpenKey(hive, path, 0, winreg.KEY_READ | view) as key:
+                stamp = winreg.QueryInfoKey(key)
+                opened = True
+                cache_key = (hive, path, view)
+                cached = _KNOWN_REGISTRY.get(cache_key)
+                if cached and cached[0] == stamp:
+                    items = cached[1]
+                else:
+                    count = stamp[1 if values else 0]
+                    read = winreg.EnumValue if values else winreg.EnumKey
+                    items = []
+                    for index in range(count):
+                        try:
+                            items.append(read(key, index))
+                        except OSError:
+                            break
+                    if len(items) == count:
+                        _KNOWN_REGISTRY[cache_key] = (stamp, items)
+                yield from items
+        except OSError:
+            continue
+
+
+def _registered_folder_ids():
+    import winreg
+
+    path = _KNOWN_EXPLORER_KEY + r"\FolderDescriptions"
+    return dict.fromkeys(name.strip("{}").upper() for name in
+                         _known_registry_items(winreg, winreg.HKEY_LOCAL_MACHINE, path))
+
+
+def _registry_folders(resolved, rejected, unresolved):
+    import winreg
+
+    values = {}
+    have_personal = any(personal for _, personal in resolved.values())
+    for subkey in ("User Shell Folders", "Shell Folders"):
+        if have_personal and subkey == "Shell Folders":
+            break
+        path = _KNOWN_EXPLORER_KEY + "\\" + subkey
+        for name, value, kind in _known_registry_items(winreg, winreg.HKEY_CURRENT_USER, path, values=True):
+            key = name.strip("{}").upper()
+            if key in resolved or key in rejected or (have_personal and key not in unresolved):
+                continue
+            if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and isinstance(value, str):
+                values.setdefault(key, os.path.expandvars(value))
+    return values.values()
+
+
+def _shell_known_folders():
+    import ctypes, uuid
+    from ctypes import wintypes as w
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("data1", ctypes.c_uint32), ("data2", ctypes.c_uint16),
+                    ("data3", ctypes.c_uint16), ("data4", ctypes.c_ubyte * 8)]
+
+    hresult = ctypes.c_int32
+    pointer = ctypes.c_void_p
+    guid_ptr = ctypes.POINTER(GUID)
+    out_ptr = ctypes.POINTER(pointer)
+    ole = ctypes.WinDLL("ole32")
+    shell = ctypes.WinDLL("shell32")
+    ole.CoInitializeEx.argtypes = (pointer, w.DWORD)
+    ole.CoInitializeEx.restype = hresult
+    ole.CoUninitialize.argtypes = ()
+    ole.CoUninitialize.restype = None
+    ole.CoCreateInstance.argtypes = (guid_ptr, pointer, w.DWORD, guid_ptr, out_ptr)
+    ole.CoCreateInstance.restype = hresult
+    ole.CoTaskMemFree.argtypes = (pointer,)
+    ole.CoTaskMemFree.restype = None
+    get_path = shell.SHGetKnownFolderPath
+    get_path.argtypes = (guid_ptr, w.DWORD, w.HANDLE, out_ptr)
+    get_path.restype = hresult
+
+    def com_method(obj, slot, result, *args):
+        table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(pointer)))[0]
+        return ctypes.WINFUNCTYPE(result, pointer, *args)(table[slot])
+
+    def release(obj):
+        if obj:
+            com_method(obj, 2, w.ULONG)(obj)
+
+    resolved, rejected, unresolved = {}, set(), set()
+    init = ole.CoInitializeEx(None, 2)
+    if init < 0 and init != hresult(0x80010106).value:
+        return resolved, rejected, unresolved
+    manager = pointer()
+    try:
+        clsid = GUID.from_buffer_copy(uuid.UUID("4DF0C730-DF9D-4AE3-9153-AA6B82E9795A").bytes_le)
+        iid = GUID.from_buffer_copy(uuid.UUID("8BE2D872-86AA-4D47-B776-32CCA40C7018").bytes_le)
+        ids = {}
+        get_folder = None
+        if ole.CoCreateInstance(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(manager)) >= 0 and manager:
+            get_ids = com_method(manager, 5, hresult, ctypes.POINTER(guid_ptr), ctypes.POINTER(w.UINT))
+            get_folder = com_method(manager, 6, hresult, guid_ptr, out_ptr)
+            array, count = guid_ptr(), w.UINT()
+            try:
+                if get_ids(manager, ctypes.byref(array), ctypes.byref(count)) >= 0 and array:
+                    ids.update(dict.fromkeys(str(uuid.UUID(bytes_le=bytes(array[i]))).upper()
+                                             for i in range(count.value)))
+            finally:
+                if array:
+                    ole.CoTaskMemFree(ctypes.cast(array, pointer))
+
+        try:
+            ids.update(_registered_folder_ids())
+        except (OSError, ImportError):
             pass
-    _KNOWN = found
-    return found
+        ids.update(dict.fromkeys(_FALLBACK_KNOWN_IDS))
+        for name in ids:
+            try:
+                guid = GUID.from_buffer_copy(uuid.UUID(name).bytes_le)
+            except ValueError:
+                continue
+            category = ctypes.c_int()
+            if get_folder is not None:
+                folder = pointer()
+                try:
+                    if get_folder(manager, ctypes.byref(guid), ctypes.byref(folder)) >= 0 and folder:
+                        get_category = com_method(folder, 4, hresult, ctypes.POINTER(ctypes.c_int))
+                        if get_category(folder, ctypes.byref(category)) < 0:
+                            category.value = 0
+                finally:
+                    release(folder)
+            if category.value == _KNOWN_VIRTUAL:
+                rejected.add(name)
+                continue
+
+            personal = category.value in (0, _KNOWN_PERUSER) or name in _FALLBACK_KNOWN_IDS
+            out = pointer()
+            try:
+                if get_path(ctypes.byref(guid), _KNOWN_PATH_FLAGS, None, ctypes.byref(out)) >= 0 and out:
+                    resolved[name] = (ctypes.wstring_at(out.value), personal)
+                elif personal:
+                    unresolved.add(name)
+            finally:
+                if out:
+                    ole.CoTaskMemFree(out)
+    finally:
+        try:
+            release(manager)
+        finally:
+            if init >= 0:
+                ole.CoUninitialize()
+    return resolved, rejected, unresolved
+
+
+def _known_path_key(path):
+    if "\0" in path:
+        return ""
+    path = os.path.normcase(os.path.normpath(path))
+    if path.startswith("\\\\?\\unc\\"):
+        path = "\\\\" + path[8:]
+    elif path.startswith("\\\\?\\"):
+        if path[5:7] == ":\\":
+            path = path[4:]
+        elif not re.match(r"^\\\\\?\\volume\{[0-9a-f-]{36}\}\\", path):
+            return ""
+    drive, tail = os.path.splitdrive(path)
+    if (drive and tail.startswith("\\") and tail != "\\" and
+            not path.startswith("\\\\.\\") and not path.endswith((".library-ms", ".search-ms"))):
+        return path
+    return ""
+
+
+def _known_folders(refresh=False):
+    global _KNOWN
+    if os.name != "nt":
+        return {}, {}
+    max_age = 5.0 if refresh else 60.0
+    cached = _KNOWN
+    if cached and time.monotonic() - cached[0] < max_age:
+        return cached[1]
+    with _KNOWN_LOCK:
+        cached = _KNOWN
+        if cached and time.monotonic() - cached[0] < max_age:
+            return cached[1]
+        try:
+            resolved, rejected, unresolved = _shell_known_folders()
+        except (OSError, AttributeError, ImportError):
+            resolved, rejected, unresolved = {}, set(), set()
+        paths = {}
+        for path, personal in resolved.values():
+            key = _known_path_key(path)
+            if key:
+                paths[key] = paths.get(key, False) or personal
+        try:
+            for path in _registry_folders(resolved, rejected, unresolved):
+                key = _known_path_key(path)
+                if key:
+                    paths[key] = True
+        except (OSError, ImportError):
+            pass
+
+        folders, parents = {}, {}
+        for path, personal in paths.items():
+            try:
+                target = _known_path_key(os.path.realpath(path))
+            except OSError:
+                target = ""
+            for key in (path, target) if target and target != path else (path,):
+                folders.setdefault(key, os.path.basename(path))
+                if personal:
+                    parent = os.path.dirname(key)
+                    while parent != os.path.dirname(parent):
+                        parents.setdefault(parent, set()).add(key)
+                        parent = os.path.dirname(parent)
+
+        snapshot = (folders, parents) if folders or cached is None else cached[1]
+        _KNOWN = (time.monotonic(), snapshot)
+        return snapshot
+
+
+def _known_directory(path):
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def _known_folder_protection(path, *, directory=None, refresh=False):
+    if os.name != "nt" or directory is False:
+        return ""
+    folders, parents = _known_folders(refresh)
+    key = _known_path_key(path)
+    name = folders.get(key)
+    if name and (directory or _known_directory(path)):
+        return ("\u201c" + name + "\u201d is a Windows folder on this PC. "
+                "The folder itself is protected, what is inside can be changed")
+    if any(_known_directory(child) for child in parents.get(key, ())):
+        return "This folder contains a protected Windows folder"
+    return ""
 
 
 def _root_item_hidden_system(root, top):
@@ -2104,7 +2530,7 @@ def _root_item_hidden_system(root, top):
     return val
 
 
-def _protect_info(full, context):
+def _protect_info(full, context, *, known=True, directory=None, refresh=False):
     try:
         path = os.path.normpath(full)
         if os.path.normcase(path) == os.path.normcase(context.root): return None
@@ -2129,13 +2555,55 @@ def _protect_info(full, context):
             return ("Windows app settings folder. Changing it can break your apps", False)
         if len(parts) == 3 and low[2].startswith("ntuser.dat"):
             return ("Windows user settings file in use by Windows", False)
-    known = _known_folders().get(os.path.normcase(path))
     if known:
-        return ("\u201c" + known + "\u201d is a Windows personal folder. The folder itself is protected, what is inside can be changed", False)
+        reason = _known_folder_protection(path, directory=directory, refresh=refresh)
+        if reason:
+            return (reason, False)
     return None
 
 
 _IN_USE_MSG = "It is open on the host PC in another program (Windows or an app)"
+
+
+def _shell_display_name(path):
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+
+        class _FI(ctypes.Structure):
+            _fields_ = [("hIcon", ctypes.c_void_p), ("iIcon", ctypes.c_int), ("dwAttributes", w.DWORD),
+                        ("szDisplayName", w.WCHAR * 260), ("szTypeName", w.WCHAR * 80)]
+        sh = ctypes.WinDLL("shell32", use_last_error=True)
+        sh.SHGetFileInfoW.argtypes = [w.LPCWSTR, w.DWORD, ctypes.POINTER(_FI), w.UINT, w.UINT]
+        sh.SHGetFileInfoW.restype = ctypes.c_size_t
+        fi = _FI()
+        if sh.SHGetFileInfoW(os.path.abspath(path), 0, ctypes.byref(fi), ctypes.sizeof(fi), 0x200):
+            return fi.szDisplayName
+    except Exception:
+        pass
+    return ""
+
+
+def _rename_lock(full, new_name=""):
+    if os.name != "nt" or not os.path.isdir(full): return ""
+    try:
+        if not (os.stat(full).st_file_attributes & 5): return ""
+        ini = os.path.join(full, "desktop.ini")
+        with open(ini, "rb") as f: raw = f.read(65536)
+        if raw[:2] in (b"\xff\xfe", b"\xfe\xff"): text = raw.decode("utf-16", "ignore")
+        else: text = raw.decode("utf-8", "ignore")
+        if not re.search(r"(?im)^\s*LocalizedResourceName\s*=", text): return ""
+        shown = _shell_display_name(full).strip()
+        if not shown: return ""
+        real = os.path.basename(os.path.normpath(full))
+        if new_name and shown.casefold() == new_name.casefold() and real.casefold() != shown.casefold(): return ""
+        if real.casefold() != shown.casefold():
+            return ("Windows shows this folder as \u201c%s\u201d in Explorer whatever its real name is. "
+                    "Rename it back to \u201c%s\u201d to undo an earlier rename" % (shown, shown))
+        return ("Windows shows this folder under the fixed name \u201c%s\u201d, so a new name would not appear in Explorer "
+                "and Windows could create a second \u201c%s\u201d folder" % (shown, shown))
+    except Exception:
+        return ""
 
 
 def _win_probe():
@@ -2325,48 +2793,42 @@ def _open_on_pc(names):
                                           else "%s and %d more" % (names[0], len(names) - 1))
 
 
-def _in_use_reason(path, skip_share=False):
+def _in_use_reason(path, skip_share=False, budget=0.0):
     if os.name != "nt": return ""
     try:
         busy = _win_probe()
-        if not skip_share and busy(path):
+        if not os.path.isdir(path):
+            if skip_share or not busy(path): return ""
+            time.sleep(0.25)
+            if not busy(path): return ""
             ap, imgs = os.path.abspath(path), []
             names = _rm_holders([ap], imgs) if len(ap) < 260 else []
             if "explorer.exe" in imgs: return _shell_hold(path)
             return _open_on_pc(names)
-        if not os.path.isdir(path):
-            names = _title_names(_window_titles())
-            if names and _shown_in_window(os.path.basename(path), names): return "It is shown in a program window on the host PC"
-            p = os.path.abspath(path)
-            if len(p) < 260:
-                holders = _rm_holders([p])
-                if holders: return _open_on_pc(holders)
-            return ""
-        if os.path.islink(path): return ""
-        files, complete = [], True
-        deadline = time.monotonic() + 4.0
+        if skip_share or budget <= 0 or os.path.islink(path): return ""
+        used, complete = [], True
+        deadline = time.monotonic() + budget
         for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
             dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
             for name in filenames:
-                files.append(os.path.join(dirpath, name))
+                fp = os.path.join(dirpath, name)
+                if busy(fp): used.append(fp)
             if time.monotonic() > deadline:
                 complete = False
                 break
-        used = set() if skip_share else set(fp for fp in files if busy(fp))
-        names = _title_names(_window_titles())
-        if names:
-            used.update(fp for fp in files if fp not in used and _shown_in_window(os.path.basename(fp), names))
-        rest = [os.path.abspath(fp) for fp in files if fp not in used]
-        rest = [fp for fp in rest if len(fp) < 260]
-        for i in range(0, len(rest), 128):
-            if time.monotonic() > deadline:
-                complete = False
-                break
-            _rm_find(rest[i:i + 128], deadline, used)
+        if used:
+            time.sleep(0.25)
+            used = [fp for fp in used if busy(fp)]
+        if not used: return ""
+        names = []
+        for fp in used[:12]:
+            p = os.path.abspath(fp)
+            if len(p) < 260: names.extend(_rm_holders([p]))
+        names = list(dict.fromkeys(n.strip() for n in names if n and n.strip()))
+        who = "another program" if not names else (names[0] if len(names) == 1 else "%s and %d more" % (names[0], len(names) - 1))
         count = len(used)
-        if count:
-            return ("%s%d item%s inside %s open on the host PC in another program"
-                    % ("" if complete else "At least ", count, "" if count == 1 else "s", "is" if count == 1 else "are"))
+        return ("%s%d item%s inside %s open on the host PC in %s"
+                % ("" if complete else "At least ", count, "" if count == 1 else "s", "is" if count == 1 else "are", who))
     except Exception:
         pass
     return ""
@@ -2526,13 +2988,13 @@ def _shell_hold(path):
     return _shell_say("", "this file")
 
 
-def _block_reason(full, context, probe=True, owner=None):
+def _block_reason(full, context, probe=True, owner=None, deep=False):
     if not full: return "This item can\u2019t be changed from here"
     if os.path.normcase(os.path.normpath(full)) == os.path.normcase(context.root):
         return "The drive itself can\u2019t be changed"
     if _under(_INSTALLATION, os.path.normcase(full)):
         return "Project Leo is stored here and needs it to run"
-    info = _protect_info(full, context)
+    info = _protect_info(full, context, refresh=True)
     if info: return info[0]
     who = _leo_using(full, ignore=owner)
     if who and who != "self": return _busy_text(who)
@@ -2541,7 +3003,7 @@ def _block_reason(full, context, probe=True, owner=None):
         r = _shell_block(full)
         if r: return r
         own = bool(owner) and bool(_leo_using(full))
-        r = _in_use_reason(full, skip_share=own)
+        r = _in_use_reason(full, skip_share=own, budget=1.2 if deep else 0.0)
         if r: return r
     return ""
 
@@ -2549,7 +3011,7 @@ def _block_reason(full, context, probe=True, owner=None):
 def _write_block(folder, context):
     if not folder: return "This folder isn\u2019t available"
     if os.path.normcase(os.path.normpath(folder)) == os.path.normcase(context.root): return ""
-    info = _protect_info(folder, context)
+    info = _protect_info(folder, context, known=False)
     if info and info[1]: return "View only: " + info[0]
     return ""
 
@@ -2577,6 +3039,56 @@ _BUSY = {}
 _BUSY_LOCK = threading.Lock()
 _BUSY_ROUTES = {"/api/preview", "/api/thumb", "/api/vtracks", "/api/vsub", "/api/vsubprep", "/api/vastream",
                 "/api/vdiag", "/api/streamlink", "/api/view", "/api/download", "/api/audiometa", "/api/cover"}
+_FG_COND = threading.Condition()
+_FG_ACTIVE = 0
+_FG_EXTS = frozenset((".jpg", ".jpeg", ".jfif", ".png", ".gif", ".webp", ".bmp", ".svg", ".avif", ".ico", ".pdf"))
+_BG_WAIT = 45.0
+_FG_GRACE = 1.5
+_FG_UNTIL = 0.0
+
+
+def _fg_enter():
+    global _FG_ACTIVE
+    with _FG_COND:
+        _FG_ACTIVE += 1
+
+
+def _fg_leave():
+    global _FG_ACTIVE, _FG_UNTIL
+    with _FG_COND:
+        _FG_ACTIVE = max(0, _FG_ACTIVE - 1)
+        _FG_UNTIL = time.monotonic() + _FG_GRACE
+        _FG_COND.notify_all()
+
+
+def _fg_busy():
+    return _FG_ACTIVE > 0 or time.monotonic() < _FG_UNTIL
+
+
+def _peer_gone(conn):
+    try:
+        if not select.select([conn], [], [], 0)[0]:
+            return False
+        return conn.recv(1, socket.MSG_PEEK) == b""
+    except ValueError:
+        return False
+    except OSError:
+        return True
+
+
+def _bg_wait(conn=None):
+    end = time.monotonic() + _BG_WAIT
+    with _FG_COND:
+        while _fg_busy():
+            left = end - time.monotonic()
+            if left <= 0:
+                return True
+            _FG_COND.wait(min(0.25, left))
+            if conn is not None and _peer_gone(conn):
+                return False
+    return True
+
+
 _DL = "\0leo-download"
 _STREAM = "\0leo-stream"
 _STREAM_IDLE = 1800.0
@@ -2753,13 +3265,19 @@ def _name_problem(name):
     return "Invalid name"
 
 
-def _move_reason(e):
+def _move_reason(e, path=None):
     if isinstance(e, LeoBusy):
         return str(e) or _busy_text("other")
     if isinstance(e, PathTooLong):
         return "Path too long (Windows limit is about 260 characters)"
     we = getattr(e, "winerror", None)
     en = getattr(e, "errno", None)
+    if path and we in (5, 32, 33, 1224):
+        try:
+            found = _in_use_reason(path, budget=2.0)
+        except Exception:
+            found = ""
+        if found: return found
     if we in (32, 33, 1224):
         return "It is open on the host PC in another program"
     if we == 5 or (isinstance(e, PermissionError) and we is None):
@@ -2798,13 +3316,27 @@ def _move_reason(e):
     return "Unexpected error" + (" (code %s)" % code if code else "") + detail
 
 
+def _rename_retry(src, dst):
+    delay = 0.12
+    for attempt in range(4):
+        try:
+            os.rename(src, dst)
+            return
+        except OSError as e:
+            if attempt == 3 or os.name != "nt" or getattr(e, "winerror", None) not in (5, 32, 33, 1224): raise
+            time.sleep(delay)
+            delay *= 2
+
+
 def _move_item(src, dst, owner=None):
     who = _leo_using(src, ignore=owner)
     if who and who != "self": raise LeoBusy(_busy_text(who))
     if os.path.lexists(dst) and os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(dst)):
         raise FileExistsError(183, "exists")
+    reason = _known_folder_protection(src, refresh=True)
+    if reason: raise LeoBusy(reason)
     try:
-        os.rename(src, dst)
+        _rename_retry(src, dst)
     except OSError as e:
         if os.name == "nt" and len(os.path.abspath(dst)) >= 260 and getattr(e, "winerror", None) in (2, 3, 123, 206):
             raise PathTooLong() from e
@@ -2819,6 +3351,8 @@ def _rm_readonly(func, path, *_exc):
 def _delete_item(full, owner=None):
     who = _leo_using(full, ignore=owner)
     if who and who != "self": raise LeoBusy(_busy_text(who))
+    reason = _known_folder_protection(full, refresh=True)
+    if reason: raise LeoBusy(reason)
     if os.path.isfile(full) or os.path.islink(full):
         try: os.remove(full)
         except PermissionError:
@@ -2826,7 +3360,7 @@ def _delete_item(full, owner=None):
         return
     if not os.path.isdir(full): raise FileNotFoundError(2, "missing")
     tmp = os.path.join(os.path.dirname(full), ".leodel-" + secrets.token_hex(6) + ".leopart")
-    os.rename(full, tmp)
+    _rename_retry(full, tmp)
     _journal_add(tmp)
     try:
         try: shutil.rmtree(tmp, onexc=_rm_readonly)
@@ -3458,6 +3992,7 @@ class _MediaCache:
 
     def _scan(self):
         found = {}
+        items = []
         try:
             for kind in _MEDIA_KINDS:
                 try:
@@ -3473,27 +4008,35 @@ class _MediaCache:
                     if not _plain(st) or not stat.S_ISDIR(st.st_mode):
                         continue
                     _directory(parent)
+                    pattern = re.compile(shard + r"[0-9a-f]{38}\.bin(?:\.[0-9a-f]{8}\.tmp)?")
                     for name in os.listdir(parent):
-                        pattern = shard + r"[0-9a-f]{38}\.bin(?:\.[0-9a-f]{8}\.tmp)?"
-                        if not re.fullmatch(pattern, name):
-                            continue
-                        path = os.path.join(parent, name)
-                        st = os.lstat(path)
-                        if not _owned_regular(st):
-                            continue
-                        if name.endswith(".tmp"):
-                            _discard_owned(path)
-                            continue
-                        with open(path, "rb") as f:
-                            opened = os.fstat(f.fileno())
-                            if _file_identity(opened)[:4] != _file_identity(st)[:4]:
-                                raise OSError("Cache entry changed during inventory")
-                            if st.st_size >= _HEADER_SIZE and f.read(len(_MEDIA_MAGIC)) == _MEDIA_MAGIC:
-                                prior = self.entries.get(path)
-                                found[path] = (prior if prior and prior.identity == _file_identity(st)
-                                               else _media_entry(st, f, True))
-                            else:
-                                _discard_owned(path)
+                        if pattern.fullmatch(name):
+                            items.append((os.path.join(parent, name), name))
+            prior_entries = self.entries
+
+            def probe(item):
+                path, name = item
+                st = os.lstat(path)
+                if not _owned_regular(st):
+                    return path, "skip", None
+                if name.endswith(".tmp"):
+                    return path, "tmp", None
+                with open(path, "rb") as f:
+                    opened = os.fstat(f.fileno())
+                    if _file_identity(opened)[:4] != _file_identity(st)[:4]:
+                        raise OSError("Cache entry changed during inventory")
+                    if st.st_size >= _HEADER_SIZE and f.read(len(_MEDIA_MAGIC)) == _MEDIA_MAGIC:
+                        prior = prior_entries.get(path)
+                        return path, "ok", (prior if prior and prior.identity == _file_identity(st)
+                                            else _media_entry(st, f, True))
+                return path, "bad", None
+
+            for path, state, entry in _pmap(probe, items):
+                _cache_tick()
+                if state == "ok":
+                    found[path] = entry
+                elif state in ("tmp", "bad"):
+                    _discard_owned(path)
         except OSError:
             self.complete = False
             return
@@ -3927,6 +4470,7 @@ class _MediaCache:
             self._trim_locked((), _cache_tree_size(CACHE_DIR), "start")
 
     def finish_session(self, max_wait=10):
+        _cache_stage("exit_trim")
         self.stop()
         for _ in range(max(1, int(max_wait * 10))):
             with self.lock:
@@ -3949,7 +4493,9 @@ class _MediaCache:
             if unrecognized:
                 _cache_console(f"  {AMBER}⚠ Removed {_cache_size_text(unrecognized)} of damaged Leo cache files from the persistent cache.{RESET}")
             self.complete = False
+            _cache_stage("exit_scan")
             self._scan()
+            _cache_stage("exit_done")
             self._load_source_index()
             self.prune_missing_sources()
             self._drain_source_deletes()
@@ -4535,14 +5081,47 @@ def _zip_cleanup_leftovers():
     except OSError:
         pass
 
-_HEAVY = threading.BoundedSemaphore(3)
+class _ImageWorkers:
+    def __init__(self, slots):
+        self.available = slots
+        self.waiting_views = 0
+        self.condition = threading.Condition()
+
+    def acquire(self, blocking=True, *, foreground=False):
+        with self.condition:
+            if foreground:
+                self.waiting_views += 1
+            try:
+                while not self.available or (self.waiting_views and not foreground):
+                    if not blocking:
+                        return False
+                    self.condition.wait()
+                self.available -= 1
+                return True
+            finally:
+                if foreground:
+                    self.waiting_views -= 1
+
+    def release(self):
+        with self.condition:
+            self.available += 1
+            self.condition.notify_all()
+
+    def __enter__(self):
+        self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+_HEAVY = _ImageWorkers(3)
 
 
 def _source_key(full, st):
     return repr((full, _file_identity(st)))
 
 
-def grid_thumb(full, size=300):
+def grid_thumb(full, size=300, *, conn=None):
     from PIL import Image
     st = os.stat(full)
     key = f"{_source_key(full, st)}|{size}"
@@ -4552,6 +5131,8 @@ def grid_thumb(full, size=300):
     if data:
         return data
     with _HEAVY:
+        if conn is not None and _peer_gone(conn):
+            return None
         data = cache_read("thumb", key, sources)
         if data:
             return data
@@ -6100,18 +6681,11 @@ def _as_control(token, qs):
 
 
 def _as_blocks(pipe, first=16384, size=65536):
-    want = first
-    while True:
-        buf = bytearray()
-        while len(buf) < want:
-            block = pipe.read(want - len(buf))
-            if not block:
-                break
-            buf += block
-        if not buf:
-            return
-        yield bytes(buf), 0
-        want = size
+    with io.BufferedReader(pipe) as reader:
+        want = first
+        while block := reader.read(want):
+            yield block, 0
+            want = size
 
 
 def _as_pages(pipe):
@@ -6337,6 +6911,36 @@ def _raw_cover(full, mt, sidecar):
     return cov
 
 
+_LYR_CACHE = OrderedDict()
+_LYR_LOCK = threading.Lock()
+
+
+def _lyr_put(key, value):
+    with _LYR_LOCK:
+        _LYR_CACHE[key] = value
+        _LYR_CACHE.move_to_end(key)
+        while len(_LYR_CACHE) > 256:
+            _LYR_CACHE.popitem(last=False)
+
+
+def audio_lyrics(full):
+    try:
+        key = (full, _file_identity(os.stat(full)))
+    except OSError:
+        return {"sync": False, "lines": []}
+    with _LYR_LOCK:
+        hit = _LYR_CACHE.get(key)
+        if hit is not None:
+            _LYR_CACHE.move_to_end(key)
+            return hit
+    try:
+        hit = audiotags.read_lyrics(full)
+    except Exception:
+        hit = {"sync": False, "lines": []}
+    _lyr_put(key, hit)
+    return hit
+
+
 def audio_meta(full, fresh=False):
     try:
         key = (full, _file_identity(os.stat(full)))
@@ -6350,13 +6954,19 @@ def audio_meta(full, fresh=False):
     if m is None:
         t = audiotags.read_tags(full, include_cover=False)
         m = {"title": t["title"], "artist": t["artist"], "album": t["album"], "year": t["year"],
-             "emb": bool(t["cover"])}
+             "emb": bool(t["cover"]), "lyr": bool(t.get("lyr"))}
         if not t.get("_err"):
             if len(_META_CACHE) > 5000:
                 _META_CACHE.clear()
             _META_CACHE[key] = m
+            if t.get("lyr"):
+                try:
+                    _lyr_put(key, audiotags.pick_lyrics(t["lyr"]))
+                except Exception:
+                    pass
     out = {k: m[k] for k in ("title", "artist", "album", "year")}
     out["unsupported"] = False
+    out["lyr"] = 1 if m.get("lyr") else 0
     try:
         first = (media_info(full).get("audio") or [{}])[0] if _ffprobe_exe() else {}
         out["rate"] = int(first.get("rate") or 0)
@@ -6527,7 +7137,7 @@ def image_preview(full, w, *, speculative=False):
     if data:
         return ("jpeg", data, ow, oh)
     is_jpeg = (im.format or "").upper() == "JPEG"
-    if not _HEAVY.acquire(blocking=not speculative):
+    if not _HEAVY.acquire(blocking=not speculative, foreground=not speculative):
         im.close()
         return ("defer",)
     try:
@@ -7009,6 +7619,9 @@ def _read_host_load():
 
 def _optional_preview_reason(link):
     global _HOST_SAMPLE
+    with _FG_COND:
+        if _FG_ACTIVE:
+            return "foreground-active"
     if link != "ready":
         return link if link in ("active-transfer", "save-data", "unstable", "slow") else "link-unknown"
     if _MEDIA.closed or not _MEDIA.complete or _MEDIA.slab in (None, 0):
@@ -7227,7 +7840,7 @@ class LeoHandler(BaseHTTPRequestHandler):
         self.send_header("Set-Cookie", name + "=" + value + flags)
 
     def auth_check(self):
-        if _AUTH.valid(self.get_token()):
+        if _AUTH.valid(self.get_token(), self.client_address[0]):
             return True
         self.send_json({"error": "Unauthorized", "auth": False}, 401)
         return False
@@ -7254,12 +7867,11 @@ class LeoHandler(BaseHTTPRequestHandler):
                     self.send_json({"error": "Invalid username or password"}, 401); return
             if path == "/api/logout":
                 _AUTH.logout(token, device)
-                session, raw, age = "", "", 0
+                session, age = "", 0
             else:
-                issued = _AUTH.issue("", token, False)
-                session, raw, age = issued
+                session, age = _AUTH.login(token, self.client_address[0])
             self.send_response(200)
-            self._set_cookie("leo_session", session, None if session else 0)
+            self._set_cookie("leo_session", session, age)
             self._set_cookie("leo_device", "", 0)
             result = b'{"success":true}'
             self.send_header("Content-Type", "application/json")
@@ -7628,7 +8240,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                     entry["wake"].wait(min(ahead, 1))
                     entry["wake"].clear()
                 writing[0] = time.monotonic()
-                self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                self.wfile.write(b"".join((f"{len(chunk):x}\r\n".encode(), chunk, b"\r\n")))
                 writing[0] = 0.0
                 last_progress = time.monotonic()
             proc.wait()
@@ -7670,15 +8282,25 @@ class LeoHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         key = None
+        fg = bg = False
         try:
             _pr = urlparse(self.path); _pp = unquote(_pr.path)
             if _pp.startswith("/s/"):
                 _ent = _STREAM_TOK.get(_pp.split("/", 3)[2] if _pp.count("/") >= 2 else "")
                 if _ent: key = _busy_key(_ent[0])
             elif _pp in _BUSY_ROUTES:
-                _full = safe_path(parse_qs(_pr.query).get("path", [""])[0],
-                                  _context_for(self.headers.get("X-Leo-Drive") or parse_qs(_pr.query).get("drive", [""])[0]))
+                _q = parse_qs(_pr.query)
+                _full = safe_path(_q.get("path", [""])[0],
+                                  _context_for(self.headers.get("X-Leo-Drive") or _q.get("drive", [""])[0]))
                 if _full: key = _busy_key(_full)
+                if _pp == "/api/view":
+                    fg = os.path.splitext(_full or "")[1].lower() in _FG_EXTS
+                elif _pp == "/api/preview":
+                    fg = self.headers.get("X-Leo-Preview-Intent") != "neighbor"
+                elif _pp == "/api/thumb":
+                    bg = True
+                elif _pp == "/api/cover":
+                    bg = _q.get("w", ["0"])[0].isdigit() and 0 < int(_q["w"][0]) <= 300
         except Exception:
             key = None
         owner = self.client_address[0] if self.client_address else None
@@ -7687,10 +8309,15 @@ class LeoHandler(BaseHTTPRequestHandler):
         elif key and _pp.startswith("/s/"):
             owner = _STREAM
             self._rq_prog = time.monotonic()
+        if bg and not _bg_wait(self.connection):
+            self.close_connection = True
+            return
         if key: _busy_add(key, 1, owner, self)
+        if fg: _fg_enter()
         try:
             self._do_GET()
         finally:
+            if fg: _fg_leave()
             if key: _busy_add(key, -1, owner, self)
 
     def _pin(self, parsed):
@@ -7708,6 +8335,13 @@ class LeoHandler(BaseHTTPRequestHandler):
         if p.startswith(("/core/", "/credentials/")):
             self.send_json({"error": "Not found"}, 404); return
         if p == "/login" or p == "/login.html":
+            if _AUTH.valid(self.get_token(), self.client_address[0]):
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             self.serve_login(); return
 
         if p.startswith("/assets/"):
@@ -7727,7 +8361,7 @@ class LeoHandler(BaseHTTPRequestHandler):
 
         token = self.get_token()
         ip = self.client_address[0]
-        if not _AUTH.valid(token):
+        if not _AUTH.valid(token, ip):
             if not p.startswith("/api/") and p not in ("/app.js", "/viewer.js"):
                 self.serve_login(); return
             self.send_json({"error": "Unauthorized", "auth": False}, 401); return
@@ -7797,6 +8431,8 @@ class LeoHandler(BaseHTTPRequestHandler):
             if full is None:
                 self.send_json({"error": "Access denied"}, 403); return
             try:
+                if parse_qs(parsed.query).get("fresh"):
+                    _known_folders(refresh=True)
                 items = []
                 source_refs = []
                 _names = sorted(os.listdir(full))
@@ -7819,7 +8455,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                             source = _cache_owner(fp, st)
                             if source:
                                 source_refs.append(source)
-                        pi = _protect_info(fp, context)
+                        pi = _protect_info(fp, context, directory=isd)
                         items.append({"name": name, "is_dir": isd,
                                       "size": 0 if isd else st.st_size,
                                       "modified": st.st_mtime,
@@ -7838,6 +8474,13 @@ class LeoHandler(BaseHTTPRequestHandler):
             if full is None or not os.path.isfile(full):
                 self.send_json({"error": "Not found"}, 404); return
             self.send_json(audio_meta(full, fresh=True)); return
+
+        if p == "/api/lyrics":
+            rel = parse_qs(parsed.query).get("path", [""])[0]
+            full = safe_path(rel, context)
+            if full is None or not os.path.isfile(full):
+                self.send_json({"error": "Not found"}, 404); return
+            self.send_json(audio_lyrics(full)); return
 
         if p == "/api/cover":
             qs = parse_qs(parsed.query)
@@ -7981,7 +8624,9 @@ class LeoHandler(BaseHTTPRequestHandler):
             if ext not in ["jpg","jpeg","png","gif","webp","bmp"]:
                 self.send_json({"error": "Not an image"}, 400); return
             try:
-                body = grid_thumb(full)
+                body = grid_thumb(full, conn=self.connection)
+                if body is None:
+                    self.close_connection = True; return
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(body)))
@@ -8273,18 +8918,13 @@ class LeoHandler(BaseHTTPRequestHandler):
                 if free is not None and total > free:
                     raise _UploadNoSpace("not enough free space in the destination drive")
                 _journal_add(part)
-                with open(part, "xb"): pass
             if offset > st["received"]:
                 raise _UploadOffset("offset ahead of the data received")
-            with open(part, "r+b", buffering=1 << 20) as f:
-                f.truncate(offset)
-                f.seek(offset)
-                rem = clen
-                while rem > 0:
-                    if st["cancel"] or st["abort"]: break
-                    chunk = self.rfile.read(min(262144, rem))
-                    if not chunk: break
-                    f.write(chunk); rem -= len(chunk)
+            with open(part, "xb" if fresh else "r+b", buffering=1 << 20) as f:
+                if not fresh:
+                    f.truncate(offset)
+                    f.seek(offset)
+                rem = _write_upload_body(self.rfile, f, clen, st)
             if st["cancel"]:
                 raise ConnectionError("upload cancelled - incomplete file discarded")
             if rem != 0:
@@ -8303,6 +8943,11 @@ class LeoHandler(BaseHTTPRequestHandler):
             ok = True
             nm = "Upload · " + _short(os.path.basename(dest_path))
             self._rq_note = ("ok", nm, "uploaded" if finished else "part saved %d%%" % (100 * st["received"] // max(1, total)))
+            if not finished and self.request_version == "HTTP/1.1":
+                options = ",".join(self.headers.get_all("Connection", [])).lower().split(",")
+                if all(option.strip() != "close" for option in options):
+                    self.protocol_version = "HTTP/1.1"
+                    self.close_connection = False
             self.send_json({"success": True, "received": st["received"], "complete": finished, "file": fname})
         except _UploadNoSpace as e:
             fatal = True
@@ -8327,7 +8972,10 @@ class LeoHandler(BaseHTTPRequestHandler):
             try: self.send_json({"error": "Upload interrupted - retrying"} if gone else {"error": "Operation failed"}, 503 if gone else 500)
             except Exception: pass
         finally:
-            try: self.connection.settimeout(None)
+            self.__dict__.pop("protocol_version", None)
+            if self._rq_cancel:
+                self.close_connection = True
+            try: self.connection.settimeout(self.timeout)
             except Exception: pass
             st["conn"] = None
             st["last"] = time.monotonic()
@@ -8431,12 +9079,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                 except Exception: pass
                 with open(part_path, "xb", buffering=1 << 20) as f:
                     created = True
-                    rem = clen
-                    while rem > 0:
-                        if up_st["cancel"]: break
-                        chunk = self.rfile.read(min(262144, rem))
-                        if not chunk: break
-                        f.write(chunk); rem -= len(chunk)
+                    rem = _write_upload_body(self.rfile, f, clen, up_st)
                 if up_st["cancel"]:
                     raise ConnectionError("upload cancelled - incomplete file discarded")
                 if rem != 0:
@@ -8679,7 +9322,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                 for rel, src, dst in pending:
                     try: _move_item(src, dst, owner)
                     except Exception as e:
-                        errors.append(rel); reasons[rel] = _move_reason(e); failed_run = True
+                        errors.append(rel); reasons[rel] = _move_reason(e, src); failed_run = True
                         break
                     else: done.append((rel, src, dst))
                 if failed_run:
@@ -8720,7 +9363,7 @@ class LeoHandler(BaseHTTPRequestHandler):
                         _delete_for(full, owner)
                         deleted += 1
                     except Exception as e:
-                        errors.append(rel); reasons[rel] = _move_reason(e)
+                        errors.append(rel); reasons[rel] = _move_reason(e, full)
                 self.send_json({"success": True, "deleted": deleted, "errors": errors, "error_reasons": reasons})
             except Exception as e:
                 self.send_json({"error": _move_reason(e)}, 500)
@@ -8731,8 +9374,11 @@ class LeoHandler(BaseHTTPRequestHandler):
                 body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20))
                 data = json.loads(body.decode())
                 blocked = {}
+                t0 = time.monotonic()
                 for rel in [str(x) for x in (data.get("items") or [])][:500]:
-                    why = _block_reason(safe_path(rel, context), context, owner=self.client_address[0])
+                    target = safe_path(rel, context)
+                    why = _block_reason(target, context, owner=self.client_address[0], deep=time.monotonic() - t0 < 2.5)
+                    if not why and data.get("op") == "rename": why = _rename_lock(target)
                     if why: blocked[rel] = why
                 self.send_json({"blocked": blocked})
             except Exception as e:
@@ -8780,6 +9426,9 @@ class LeoHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": why}, 403); return
             if not _safe_parts(new_name) or os.path.basename(new_name) != new_name or not new_name:
                 self.send_json({"error": _name_problem(new_name)}, 400); return
+            lock = _rename_lock(full, new_name)
+            if lock:
+                self.send_json({"error": lock}, 409); return
             if not os.path.lexists(full):
                 self.send_json({"error": "Item not found (moved or deleted already)"}, 404); return
             new_full = os.path.join(os.path.dirname(full), new_name)
@@ -8788,7 +9437,7 @@ class LeoHandler(BaseHTTPRequestHandler):
             if not _shareable(new_full):
                 self.send_json({"error": "This name or type is not allowed here"}, 409); return
             try: _move_item(full, new_full, owner); self.send_json({"success": True})
-            except Exception as e: self.send_json({"error": _move_reason(e)}, 500)
+            except Exception as e: self.send_json({"error": _move_reason(e, full)}, 500)
             return
         self.send_json({"error": "Not found"}, 404)
 
@@ -8808,7 +9457,7 @@ class LeoHandler(BaseHTTPRequestHandler):
             try:
                 _delete_for(full, owner)
                 self.send_json({"success": True})
-            except Exception as e: self.send_json({"error": _move_reason(e)}, 500)
+            except Exception as e: self.send_json({"error": _move_reason(e, full)}, 500)
             return
         self.send_json({"error": "Not found"}, 404)
 
@@ -9127,6 +9776,8 @@ if __name__ == "__main__":
     _startup_begin()
     if _LOCAL_ONLY: _OFFLINE_OK["on"] = True
     else: check_network_first()
+    _cache_phase()
+    print("  Starting Project Leo...", flush=True)
     setup_credentials()
     choose_drive_at_start()
     check_runtime()
@@ -9172,10 +9823,11 @@ if __name__ == "__main__":
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        _CTRLC[0] = True
         try: server.server_close()
         except Exception: pass
         try: _up_abort_all()
         except Exception: pass
-        _leo_exit_cleanup()
-        Y="\033[93m"; R="\033[0m"; B="\033[1m"
-        print(f"\n\n  {Y}{B}◆ Project Leo — Bye! 🦁{R}\n")
+        try: _exit_with_progress()
+        except BaseException: pass
+        print(f"\n  {AMBER}{BOLD}◆ Project Leo — Bye! 🦁{RESET}\n", flush=True)

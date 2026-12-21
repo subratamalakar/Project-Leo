@@ -3,6 +3,18 @@
 
 <head>
     <meta charset="UTF-8">
+<style>html.chk body{visibility:hidden}</style>
+<script>
+(function () {
+  var d = document.documentElement, done = false;
+  d.classList.add("chk");
+  function show() { if (done) return; done = true; d.classList.remove("chk"); }
+  var ctl = new AbortController(), timer = setTimeout(function () { ctl.abort(); show(); }, 1500);
+  fetch("/api/ping", { cache: "no-store", signal: ctl.signal, headers: { "X-Leo-Request": "1" } })
+    .then(function (r) { clearTimeout(timer); if (r.ok) location.replace("/"); else show(); })
+    .catch(function () { clearTimeout(timer); show(); });
+})();
+</script>
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
     <title>Project Leo — Sign In</title>
     <link rel="icon" type="image/svg+xml" href="/assets/logos/project-leo.svg">
@@ -958,7 +970,7 @@
                     document.getElementById("btn-ico").className = "bi bi-check2-circle";
                     document.getElementById("btn-ico").innerHTML = "";
                     document.getElementById("btn-txt").textContent = "Welcome!";
-                    setTimeout(function () { location.href = "/"; }, 500);
+                    setTimeout(function () { location.replace("/"); }, 500);
                 } else {
                     setLoading(false);
                     showErr(d.error || "Invalid username or password.", "", false);
@@ -970,6 +982,14 @@
                 connLost(true);
             }
         }
+
+        function alreadySignedIn() {
+            fetch("/api/ping", { cache: "no-store", headers: { "X-Leo-Request": "1" } })
+                .then(function (r) { if (r.ok) location.replace("/"); })
+                .catch(function () { });
+        }
+        alreadySignedIn();
+        window.addEventListener("pageshow", function (e) { if (e.persisted) alreadySignedIn(); });
 
         document.getElementById("inp-u").addEventListener("input", function () { if (!connDown) clearErr(); });
         document.getElementById("inp-p").addEventListener("input", function () { if (!connDown) clearErr(); });
