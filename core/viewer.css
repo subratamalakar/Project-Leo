@@ -3576,9 +3576,9 @@ body.ap-open .ov-bg {
 .ap .ap-lyr {
   position: absolute;
   top: 0;
-  left: 0;
-  width: 0;
-  height: 0;
+  left: max(18px, calc((100% - 520px) / 2));
+  width: min(calc(100% - 36px), 520px);
+  height: 50%;
   max-width: none;
   overflow: hidden;
   container-type: size;
@@ -3852,7 +3852,15 @@ body.ap-open .ov-bg {
   position: absolute;
   inset: 0;
   min-height: 0;
-  overflow: hidden
+  overflow: hidden;
+  content-visibility: hidden
+}
+
+@media (min-width: 600px) and (min-height: 700px) {
+  .ap:not(.wide) .ap-lyr {
+    left: max(18px, calc((100% - 560px) / 2));
+    width: min(calc(100% - 36px), 560px)
+  }
 }
 
 .ap.lyr-on.short:not(.wide) .ap-scroll {
@@ -3969,28 +3977,6 @@ body.ap-open .ov-bg {
 .ap:not(.wide) .ap-seekrow,
 .ap:not(.wide) .ap-ctl,
 .ap:not(.wide) .ap-ctl2,
-.ap-chunk {
+.ap-chunk.hot {
   will-change: translate
-}
-
-.ap-lines.promo .ap-ll.sync {
-  will-change: transform
-}
-
-.ap-lines.promo .ap-ll.sync .ap-lh {
-  will-change: opacity
-}
-
-.ap-lines.prime {
-  opacity: .02;
-  transition: none
-}
-
-.ap-lines.prime .ap-ll.sync {
-  transform: scale(1)
-}
-
-.ap-lines.prime .ap-ll.sync,
-.ap-lines.snap .ap-ll.sync {
-  transition: none
 }

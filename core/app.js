@@ -1,6 +1,6 @@
 var cur = "", all = [], ct = null, vPath = "";
 var selMode = false, selected = new Set();
-var moveDest = "", moveItems = [];
+var moveDest = "", moveItems = [], _moveCrumb = "";
 var driveLabel = "D:";
 var _allDrives = [];
 var _nav = false, _navSeq = 0, _listCtl = null;
@@ -199,10 +199,10 @@ function protBlock(paths, verb) {
   if (bad.length) guardToast({ bad: bad, blocked: blocked }, verb);
   return bad.length > 0;
 }
-async function guardCheck(paths, op) {
+async function guardCheck(paths, op, remote) {
   var blocked = {}, rest = [];
   paths.forEach(function (p) {
-    var it = itemAt(p);
+    var it = remote ? null : itemAt(p);
     if (it && it.prot) blocked[p] = it.prot; else rest.push(p);
   });
   if (rest.length) {
@@ -1006,7 +1006,7 @@ function bread() {
     + '</span>'
     : '<span class="drive-chip"><i class="bi bi-hdd-fill" style="font-size:9px"></i> ' + esc(driveLabel) + '</span>';
 
-  var h = '<span class="crumb' + (cur === "" ? " active" : "") + '" data-k="root|' + esc(driveLabel) + '|' + (multi ? 1 : 0) + '" onclick="load(\'\')">'
+  var h = '<span class="crumb' + (cur === "" ? " active" : "") + '" data-k="root|' + esc(driveLabel) + '|' + (multi ? 1 : 0) + '" onclick="load(\'\')" oncontextmenu="showCrumbCtx(event,\'\')">'
     + '<i class="bi bi-house-door-fill"></i> Root'
     + chipHtml
     + '</span>';
@@ -1015,7 +1015,7 @@ function bread() {
     var p = parts[i]; acc = acc ? acc + "/" + p : p;
     var pa = esc(acc.replace(/'/g, "\\'"));
     h += '<span class="bread-sep" data-k="sep' + i + '"><i class="bi bi-chevron-right"></i></span>';
-    h += '<span class="crumb' + (i === parts.length - 1 ? " active" : "") + '" data-k="p|' + esc(acc) + '" onclick="load(\'' + pa + '\')">' + esc(p) + '</span>';
+    h += '<span class="crumb' + (i === parts.length - 1 ? " active" : "") + '" data-k="p|' + esc(acc) + '" onclick="load(\'' + pa + '\')" oncontextmenu="showCrumbCtx(event,\'' + pa + '\')">' + esc(p) + '</span>';
   }
   var ind = el.querySelector(".bread-ind"), first = !ind;
   if (!ind) { ind = document.createElement("span"); ind.className = "bread-ind snap"; el.appendChild(ind); }
@@ -1168,6 +1168,28 @@ async function switchDrive(letter) {
   } catch (e) { toast("Drive switch failed: " + e.message, "er"); }
 }
 
+var CTX_PARTS = ["ctx-view", "ctx-dl", "ctx-sep1", "ctx-rename", "ctx-mv", "ctx-pr", "ctx-sel", "ctx-sep2", "ctx-del"];
+function ctxShape(kind, nm, isDir) {
+  var show = {};
+  if (kind === "root") show = { "ctx-dl": 1, "ctx-pr": 1 };
+  else if (kind === "crumb") show = { "ctx-dl": 1, "ctx-sep1": 1, "ctx-rename": 1, "ctx-mv": 1, "ctx-pr": 1, "ctx-sep2": 1, "ctx-del": 1 };
+  else {
+    CTX_PARTS.forEach(function (id) { show[id] = 1; });
+    if (isDir || !isView(nm)) delete show["ctx-view"];
+  }
+  CTX_PARTS.forEach(function (id) { document.getElementById(id).style.display = show[id] ? "" : "none"; });
+}
+function showCrumbCtx(e, fp) {
+  e.preventDefault(); e.stopPropagation();
+  hCtx(); hCtxMulti();
+  var top = fp === "";
+  ct = { nm: top ? driveLabel.replace(/:$/, "") : fp.split("/").pop(), isDir: true, fp: fp, crumb: true };
+  ctxShape(top ? "root" : "crumb");
+  var m = document.getElementById("ctx");
+  m.style.left = Math.max(8, Math.min(e.clientX, innerWidth - 175)) + "px";
+  m.style.top = Math.max(8, Math.min(e.clientY, innerHeight - (top ? 120 : 265))) + "px";
+  m.classList.add("show");
+}
 function showCtx(e, nm, isDir, fp) {
   e.preventDefault(); e.stopPropagation();
   hCtx(); hCtxMulti();
@@ -1180,8 +1202,7 @@ function showCtx(e, nm, isDir, fp) {
     m.style.top = Math.min(e.clientY, innerHeight - 225) + "px";
     m.classList.add("show");
   } else {
-    document.getElementById("ctx-view").style.display = (isDir || !isView(nm)) ? "none" : "flex";
-    document.getElementById("ctx-rename").style.display = "flex";
+    ctxShape("item", nm, isDir);
     var m = document.getElementById("ctx");
     m.style.left = Math.min(e.clientX, innerWidth - 175) + "px";
     m.style.top = Math.min(e.clientY, innerHeight - 265) + "px";
@@ -1198,13 +1219,13 @@ function cView() { if (ct && !ct.isDir && isView(ct.nm)) { if (isAud(ct.nm)) ope
 async function cRename() {
   hCtx();
   if (!ct) return;
-  var nm = ct.nm, fp = ct.fp;
-  var g = await guardCheck([fp], "rename");
+  var nm = ct.nm, fp = ct.fp, crumb = !!ct.crumb;
+  var g = await guardCheck([fp], "rename", crumb);
   if (g.bad.length) { guardToast(g, "rename"); return; }
-  showRename(nm);
+  showRename(nm, crumb ? fp : undefined);
 }
 function cProps() { if (ct) showProps([ct.fp]); hCtx(); }
-function cMove() { showMoveModal(ct ? ct.fp : null); hCtx(); }
+function cMove() { showMoveModal(ct ? ct.fp : null, !!(ct && ct.crumb)); hCtx(); }
 function cDl() {
   if (!ct) return;
   hCtx();
@@ -1217,11 +1238,23 @@ function cDl() {
 async function cDel() {
   hCtx();
   if (!ct) return;
-  var fp = ct.fp, nm = ct.nm;
-  var g = await guardCheck([fp]);
+  var fp = ct.fp, nm = ct.nm, crumb = !!ct.crumb;
+  var g = await guardCheck([fp], undefined, crumb);
   if (g.bad.length) { guardToast(g, "delete"); return; }
   if (!confirm("Delete \"" + nm + "\"?")) return;
+  if (crumb) { load(folderParent(fp)); await waitFolder(folderParent(fp), nm); }
   softDelete([fp], "Deleted \"" + nm + "\"");
+}
+function waitFolder(par, nm) {
+  return new Promise(function (res) {
+    var t0 = Date.now();
+    (function poll() {
+      var ready = cur === par && all.some(function (x) { return x.name === nm; });
+      if (ready) { setTimeout(res, 380); return; }
+      if (Date.now() - t0 > 4000) { res(); return; }
+      setTimeout(poll, 60);
+    })();
+  });
 }
 
 var TOAST_MS = 2000, UNDO_TOAST_MS = 4000;
@@ -1679,24 +1712,25 @@ async function viewerCopyLink() {
   }
 }
 
-async function showMoveModal(itemPath) {
+async function showMoveModal(itemPath, crumb) {
   var want = itemPath ? [itemPath] : [...selected];
   if (!want.length) { toast("Nothing selected", "er"); return; }
-  var g = await guardCheck(want);
+  var g = await guardCheck(want, undefined, !!crumb);
   if (g.bad.length) {
     guardToast(g, "move");
     if (!itemPath) deselectPaths(g.bad);
     if (!g.ok.length) return;
   }
   moveItems = g.ok;
+  _moveCrumb = crumb ? itemPath : "";
   if (!_moveHist) {
     _moveHist = true;
     history.pushState({ path: cur, leoNav: true, navIndex: _navIndex, move: 1 }, "", location.href);
   }
-  moveDest = cur;
+  moveDest = crumb ? folderParent(itemPath) : cur;
   var srch = document.getElementById("move-search"); if (srch) srch.value = "";
   var nf = document.getElementById("move-new-folder"); if (nf) nf.value = "";
-  loadMoveList(cur);
+  loadMoveList(moveDest);
   document.getElementById("moveov").classList.add("show");
 }
 var _moveAllDirs = [];
@@ -1781,7 +1815,7 @@ async function mkDirInMove() {
 }
 
 async function doMove() {
-  var dest = moveDest;
+  var dest = moveDest, crumbMove = _moveCrumb;
   if (!moveItems.length) { closeMoveModal(); return; }
   try {
     var r = await apiFetch(api("/api/move"), {
@@ -1805,7 +1839,7 @@ async function doMove() {
     }
     toast(msg, errors.length ? "er" : "ok", errors.length ? { ms: 4000, wrap: true } : undefined);
     var selectionCleared = false;
-    if (d.moved > 0 && dest !== cur) {
+    if (!crumbMove && d.moved > 0 && dest !== cur) {
       var gone = false;
       var viewing = document.getElementById("viewer").classList.contains("show");
       var movedSet = pathSet(movedPaths);
@@ -1827,6 +1861,7 @@ async function doMove() {
     }
     if (!selectionCleared) clearSelection();
     closeMoveModal();
+    if (crumbMove && d.moved > 0) load(folderParent(crumbMove));
   } catch (e) { toast(e.message, "er"); }
 }
 function closeMoveModal(fromPop) {
@@ -2779,7 +2814,9 @@ async function mkDir() {
   closeMk();
   if (d.success) { toast("Folder created!", "ok"); reload(); } else toast(d.error || "Error", "er", { wrap: true, ms: 4000 });
 }
-function showRename(nm) {
+function showRename(nm, cfp) {
+  var rov = document.getElementById("rnov");
+  if (cfp === undefined) delete rov.dataset.cfp; else rov.dataset.cfp = cfp;
   if (!_renameHist) {
     _renameHist = true;
     history.pushState({ path: cur, leoNav: true, navIndex: _navIndex, rename: 1 }, "", location.href);
@@ -2798,17 +2835,20 @@ function closeRename(fromPop) {
   }
 }
 async function doRename() {
-  var orig = document.getElementById("rnov").dataset.orig;
+  var orig = document.getElementById("rnov").dataset.orig, cfp = document.getElementById("rnov").dataset.cfp;
   var nw = document.getElementById("rn-input").value.trim();
   if (!nw) { flagBad(document.getElementById("rn-input"), "Name can't be empty"); return; }
   if (nw === orig) { closeRename(); return; }
-  var p = cur ? cur + "/" + orig : orig;
+  var p = cfp !== undefined ? cfp : (cur ? cur + "/" + orig : orig);
   try {
     var d = await (await apiFetch(api("/api/rename?path=" + encodeURIComponent(p)), {
       method: "PATCH", headers: { "X-New-Name": encodeURIComponent(nw) }
     })).json();
     closeRename();
-    if (d.success) { toast("Renamed!", "ok"); reload(); } else toast("Can\u2019t rename \u201c" + orig + "\u201d: " + (d.error || "Unknown error") + ".", "er", { ms: 4000, wrap: true });
+    if (d.success) {
+      toast("Renamed!", "ok");
+      if (cfp !== undefined) { var par = folderParent(cfp); load((par ? par + "/" + nw : nw) + cur.slice(cfp.length)); } else reload();
+    } else toast("Can\u2019t rename \u201c" + orig + "\u201d: " + (d.error || "Unknown error") + ".", "er", { ms: 4000, wrap: true });
   } catch (e) { closeRename(); toast(e.message, "er"); }
 }
 
