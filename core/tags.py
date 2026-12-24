@@ -65,11 +65,11 @@ def _split_term(enc, raw):
         i = 0
         while i + 1 < len(raw):
             if raw[i] == 0 and raw[i + 1] == 0:
-                return raw[:i], raw[i + 2:]
+                return raw[:i], raw[i + 2 :]
             i += 2
         return raw, b""
     i = raw.find(b"\x00")
-    return (raw, b"") if i < 0 else (raw[:i], raw[i + 1:])
+    return (raw, b"") if i < 0 else (raw[:i], raw[i + 1 :])
 
 
 def _deunsync(b):
@@ -110,12 +110,16 @@ def _id3_lyrics(fid, body, out):
                     break
                 ms = _u32(rest[:4])
                 rest = rest[4:]
-                rows.append((ms, _sylt_text(enc, raw).replace("\r", "").strip("\n").strip()))
+                rows.append(
+                    (ms, _sylt_text(enc, raw).replace("\r", "").strip("\n").strip())
+                )
             _lyr_add(out, "sync", rows)
         else:
             desc, value = _split_term(enc, body[1:])
             if "LYRIC" in _decode_text(enc, desc).upper():
-                _lyr_add(out, "text", _decode_text(enc, value).replace("\x00", "")[:400000])
+                _lyr_add(
+                    out, "text", _decode_text(enc, value).replace("\x00", "")[:400000]
+                )
     except Exception:
         pass
 
@@ -144,7 +148,23 @@ def _parse_id3v2_meta(f, out, major, flags, size):
         if fsize > size - pos:
             break
         fid = fid.decode("latin-1")
-        if fid in ("TIT2", "TT2", "TPE1", "TP1", "TALB", "TAL", "TPE2", "TP2", "TDRC", "TYER", "TYE") and fsize <= 65536:
+        if (
+            fid
+            in (
+                "TIT2",
+                "TT2",
+                "TPE1",
+                "TP1",
+                "TALB",
+                "TAL",
+                "TPE2",
+                "TP2",
+                "TDRC",
+                "TYER",
+                "TYE",
+            )
+            and fsize <= 65536
+        ):
             body = f.read(fsize)
             if major == 4 and fflags & 0x0001 and len(body) >= 4:
                 body = body[4:]
@@ -152,9 +172,19 @@ def _parse_id3v2_meta(f, out, major, flags, size):
                 body = _deunsync(body)
             if body:
                 text = _clean(_decode_text(body[0], body[1:]))
-                key = {"TIT2": "title", "TT2": "title", "TPE1": "artist", "TP1": "artist",
-                       "TALB": "album", "TAL": "album", "TPE2": "albumartist", "TP2": "albumartist",
-                       "TDRC": "year", "TYER": "year", "TYE": "year"}[fid]
+                key = {
+                    "TIT2": "title",
+                    "TT2": "title",
+                    "TPE1": "artist",
+                    "TP1": "artist",
+                    "TALB": "album",
+                    "TAL": "album",
+                    "TPE2": "albumartist",
+                    "TP2": "albumartist",
+                    "TDRC": "year",
+                    "TYER": "year",
+                    "TYE": "year",
+                }[fid]
                 if text and not out.get(key):
                     out[key] = text[:4] if key == "year" else text
         elif fid in _LYR_IDS and 0 < fsize <= _MAX_LYR:
@@ -193,16 +223,20 @@ def _parse_id3v2(f, out, include_cover=True):
     idlen, hlen = (3, 6) if major == 2 else (4, 10)
     pics = []
     while pos + hlen <= len(data):
-        fid = data[pos:pos + idlen]
+        fid = data[pos : pos + idlen]
         if fid[0:1] == b"\x00":
             break
         if major == 2:
             fsize = (data[pos + 3] << 16) | (data[pos + 4] << 8) | data[pos + 5]
             fflags = 0
         else:
-            fsize = _synchsafe(data[pos + 4:pos + 8]) if major == 4 else _u32(data[pos + 4:pos + 8])
+            fsize = (
+                _synchsafe(data[pos + 4 : pos + 8])
+                if major == 4
+                else _u32(data[pos + 4 : pos + 8])
+            )
             fflags = (data[pos + 8] << 8) | data[pos + 9]
-        body = data[pos + hlen:pos + hlen + fsize]
+        body = data[pos + hlen : pos + hlen + fsize]
         pos += hlen + fsize
         if major == 4:
             if fflags & 0x0001 and len(body) >= 4:
@@ -212,11 +246,33 @@ def _parse_id3v2(f, out, include_cover=True):
         if not body:
             continue
         fid = fid.decode("latin-1")
-        if fid in ("TIT2", "TT2", "TPE1", "TP1", "TALB", "TAL", "TPE2", "TP2", "TDRC", "TYER", "TYE"):
+        if fid in (
+            "TIT2",
+            "TT2",
+            "TPE1",
+            "TP1",
+            "TALB",
+            "TAL",
+            "TPE2",
+            "TP2",
+            "TDRC",
+            "TYER",
+            "TYE",
+        ):
             text = _clean(_decode_text(body[0], body[1:]))
-            key = {"TIT2": "title", "TT2": "title", "TPE1": "artist", "TP1": "artist",
-                   "TALB": "album", "TAL": "album", "TPE2": "albumartist", "TP2": "albumartist",
-                   "TDRC": "year", "TYER": "year", "TYE": "year"}[fid]
+            key = {
+                "TIT2": "title",
+                "TT2": "title",
+                "TPE1": "artist",
+                "TP1": "artist",
+                "TALB": "album",
+                "TAL": "album",
+                "TPE2": "albumartist",
+                "TP2": "albumartist",
+                "TDRC": "year",
+                "TYER": "year",
+                "TYE": "year",
+            }[fid]
             if text and not out.get(key):
                 out[key] = text[:4] if key == "year" else text
         elif fid in _LYR_IDS:
@@ -226,7 +282,9 @@ def _parse_id3v2(f, out, include_cover=True):
             try:
                 enc = body[0]
                 if fid == "PIC":
-                    mime = "image/" + body[1:4].decode("latin-1").lower().replace("jpg", "jpeg")
+                    mime = "image/" + body[1:4].decode("latin-1").lower().replace(
+                        "jpg", "jpeg"
+                    )
                     rest = body[4:]
                 else:
                     mt, rest = _split_term(0, body[1:])
@@ -255,9 +313,15 @@ def _parse_id3v1(path, out):
         return
     if b[:3] != b"TAG":
         return
+
     def s(x):
         return _clean(_fix_mojibake(x.split(b"\x00")[0].decode("latin-1")))
-    for key, val in (("title", s(b[3:33])), ("artist", s(b[33:63])), ("album", s(b[63:93]))):
+
+    for key, val in (
+        ("title", s(b[3:33])),
+        ("artist", s(b[33:63])),
+        ("album", s(b[63:93])),
+    ):
         if val and not out.get(key):
             out[key] = val
 
@@ -266,12 +330,12 @@ def _parse_vorbis_comment(b, out, include_cover=True):
     try:
         vlen = struct.unpack("<I", b[:4])[0]
         pos = 4 + vlen
-        n = struct.unpack("<I", b[pos:pos + 4])[0]
+        n = struct.unpack("<I", b[pos : pos + 4])[0]
         pos += 4
         for _ in range(n):
-            ln = struct.unpack("<I", b[pos:pos + 4])[0]
+            ln = struct.unpack("<I", b[pos : pos + 4])[0]
             pos += 4
-            item = b[pos:pos + ln].decode("utf-8", "replace")
+            item = b[pos : pos + ln].decode("utf-8", "replace")
             pos += ln
             if "=" not in item:
                 continue
@@ -305,12 +369,12 @@ def _parse_vorbis_comment(b, out, include_cover=True):
 def _parse_flac_picture(b, out):
     ptype = _u32(b[0:4])
     ml = _u32(b[4:8])
-    mime = b[8:8 + ml].decode("latin-1").lower()
+    mime = b[8 : 8 + ml].decode("latin-1").lower()
     p = 8 + ml
-    dl = _u32(b[p:p + 4])
+    dl = _u32(b[p : p + 4])
     p += 4 + dl + 16
-    il = _u32(b[p:p + 4])
-    img = b[p + 4:p + 4 + il]
+    il = _u32(b[p : p + 4])
+    img = b[p + 4 : p + 4 + il]
     m = _sniff_image(img, mime)
     if m and img and (ptype == 3 or not out.get("cover")):
         out["cover"] = (m, img)
@@ -356,7 +420,7 @@ def _parse_ogg(f, out, include_cover=True):
         total += len(body)
         p = 0
         for s in segs:
-            cur += body[p:p + s]
+            cur += body[p : p + s]
             p += s
             if s < 255:
                 packets.append(cur)
@@ -411,12 +475,21 @@ def _parse_mp4(f, out, size, include_cover=True):
     moov = _mp4_find(f, 0, size, [b"moov"])
     if not moov:
         return
-    ilst = (_mp4_find(f, moov[0], moov[1], [b"udta", b"meta", b"ilst"]) or
-            _mp4_find(f, moov[0], moov[1], [b"meta", b"ilst"]))
+    ilst = _mp4_find(f, moov[0], moov[1], [b"udta", b"meta", b"ilst"]) or _mp4_find(
+        f, moov[0], moov[1], [b"meta", b"ilst"]
+    )
     if not ilst:
         return
     for typ, s, e in _atoms(f, ilst[0], ilst[1]):
-        if typ not in (b"\xa9nam", b"\xa9ART", b"aART", b"\xa9alb", b"\xa9day", b"covr", b"\xa9lyr"):
+        if typ not in (
+            b"\xa9nam",
+            b"\xa9ART",
+            b"aART",
+            b"\xa9alb",
+            b"\xa9day",
+            b"covr",
+            b"\xa9lyr",
+        ):
             continue
         if typ == b"covr" and not include_cover:
             out["cover"] = True
@@ -430,15 +503,26 @@ def _parse_mp4(f, out, size, include_cover=True):
             payload = blob[8:]
             if typ == b"\xa9lyr":
                 if len(payload) <= _MAX_LYR:
-                    _lyr_add(out, "text", payload.decode("utf-8", "replace").replace("\x00", ""))
+                    _lyr_add(
+                        out,
+                        "text",
+                        payload.decode("utf-8", "replace").replace("\x00", ""),
+                    )
             elif typ == b"covr":
-                m = _sniff_image(payload, {13: "image/jpeg", 14: "image/png"}.get(flags))
+                m = _sniff_image(
+                    payload, {13: "image/jpeg", 14: "image/png"}.get(flags)
+                )
                 if m and not out.get("cover"):
                     out["cover"] = (m, payload)
             else:
                 text = _clean(payload.decode("utf-8", "replace"))
-                key = {b"\xa9nam": "title", b"\xa9ART": "artist", b"aART": "albumartist",
-                       b"\xa9alb": "album", b"\xa9day": "year"}[typ]
+                key = {
+                    b"\xa9nam": "title",
+                    b"\xa9ART": "artist",
+                    b"aART": "albumartist",
+                    b"\xa9alb": "album",
+                    b"\xa9day": "year",
+                }[typ]
                 if text and not out.get(key):
                     out[key] = text[:4] if key == "year" else text
             break
@@ -494,6 +578,7 @@ def read_tags(path, include_cover=True):
         out["artist"] = out["albumartist"]
     return out
 
+
 _LRC_STAMP = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 _LRC_INLINE = re.compile(r"\[(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)\]")
 _WORD_TAG = re.compile(r"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>")
@@ -520,7 +605,7 @@ def _split_line(rest, stamp, offset, single):
     m = _VOICE.match(rest)
     if m:
         tag = m.group(1).lower()
-        rest = rest[m.end():]
+        rest = rest[m.end() :]
         if tag.startswith("v"):
             voice = int(tag[1:])
         else:
@@ -531,7 +616,9 @@ def _split_line(rest, stamp, offset, single):
     words = []
     lead = parts[0]
     for k in range(1, len(parts) - 3, 4):
-        ms = (int(parts[k]) * 60 + int(parts[k + 1])) * 1000 + int(((parts[k + 2] or "0") + "00")[:3])
+        ms = (int(parts[k]) * 60 + int(parts[k + 1])) * 1000 + int(
+            ((parts[k + 2] or "0") + "00")[:3]
+        )
         words.append((max(0, ms - offset), _wtidy(parts[k + 3])))
     end = None
     if words and not words[-1][1].strip():
@@ -541,7 +628,9 @@ def _split_line(rest, stamp, offset, single):
     elif lead.strip() and not words:
         words = []
     text = _tidy("".join(w[1] for w in words)) if words else _tidy(lead)
-    keep = len(words) >= 2 and all(words[i][0] <= words[i + 1][0] for i in range(len(words) - 1))
+    keep = len(words) >= 2 and all(
+        words[i][0] <= words[i + 1][0] for i in range(len(words) - 1)
+    )
     return text, (words if keep else []), end, voice, bg
 
 
@@ -565,7 +654,9 @@ def _parse_text_lyrics(text):
             stamps.append(_stamp_ms(m))
             pos = m.end()
         first = max(0, stamps[0] - offset) if stamps else 0
-        body, words, end, voice, bg = _split_line(line[pos:], first, offset, bool(stamps))
+        body, words, end, voice, bg = _split_line(
+            line[pos:], first, offset, bool(stamps)
+        )
         plain.append(body)
         for n, ms in enumerate(stamps):
             extra = {}
@@ -617,7 +708,11 @@ def _row_json(row):
 def pick_lyrics(cands):
     for kind, data in cands:
         if kind == "sync":
-            rows = _compact_synced(sorted(((int(ms), _tidy(tx), {}) for ms, tx in data), key=lambda r: r[0]))
+            rows = _compact_synced(
+                sorted(
+                    ((int(ms), _tidy(tx), {}) for ms, tx in data), key=lambda r: r[0]
+                )
+            )
             if sum(1 for r in rows if r[1]) >= 1:
                 return {"sync": True, "lines": [_row_json(r) for r in rows]}
     first_plain = None

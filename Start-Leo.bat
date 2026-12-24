@@ -2,13 +2,16 @@
 title Project Leo
 
 if not exist "%~dp0core\setup_runtime.ps1" goto leomissing
+
 echo.
 echo  Checking Leo files and runtime...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0core\setup_runtime.ps1" -LaunchServer
 set "LEO_RC=%errorlevel%"
+
 if "%LEO_RC%"=="4" exit /b 0
 if "%LEO_RC%"=="5" exit /b 0
 if "%LEO_RC%"=="7" exit /b 0
+
 pause
 exit /b %LEO_RC%
 
@@ -25,6 +28,7 @@ echo.
 echo    https://t.me/ProjectLeoCommunity
 echo.
 echo  D = download again (opens that page)    C = support channel    E = exit
+
 :lmask
 set "LCH="
 set /p "LCH=  Type D, C or E, then press Enter: "
