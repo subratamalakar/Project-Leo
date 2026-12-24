@@ -151,18 +151,20 @@ function bindSeek(seek, tipEl, getDur, onCommit, onUi) {
   function tip(e) { var f = frac(e); tipEl.textContent = lpFmt(f * getDur()); tipEl.style.left = f * 100 + "%"; }
   seek.addEventListener("pointerdown", function (e) {
     if (!getDur()) return;
-    st.scrub = true; seek.classList.add("drag");
+    st.scrub = true; st.moved = false; st.x = e.clientX; seek.classList.add("drag");
     try { seek.setPointerCapture(e.pointerId); } catch (x) { }
     st.t = frac(e) * getDur(); tip(e); onUi();
   });
   seek.addEventListener("pointermove", function (e) {
     if (!getDur()) return;
     tip(e);
-    if (st.scrub) { st.t = frac(e) * getDur(); onUi(); }
+    if (st.scrub) { if (Math.abs(e.clientX - st.x) > 4) st.moved = true; st.t = frac(e) * getDur(); onUi(); }
   });
   function end() { if (!st.scrub) return; st.scrub = false; seek.classList.remove("drag"); onCommit(st.t); onUi(); }
   seek.addEventListener("pointerup", end);
-  seek.addEventListener("pointercancel", end);
+  function cancel() { st.scrub = false; seek.classList.remove("drag"); onUi(); }
+  seek.addEventListener("pointercancel", cancel);
+  seek.addEventListener("lostpointercapture", end);
   return st;
 }
 
@@ -1677,17 +1679,20 @@ function lpTracks(c) {
         '<button class="lp-reset" data-reset="1"><i class="bi bi-arrow-counterclockwise"></i> Reset look</button></div>';
     } else if (mode === "fit") {
       h = head("Aspect ratio", icF) + '<div class="lp-pan-b"><div class="lp-sec-t">Aspect ratio</div><div class="lp-list" data-l="fit"></div></div>';
+    } else if (mode === "chap") {
+      h = head("Chapters", "bi bi-collection-play") + '<div class="lp-pan-b"></div>';
     } else {
       h = head("Audio", icA) + '<div class="lp-pan-b"><div class="lp-sec-t">Track</div><div class="lp-list" data-l="aud"></div>' +
         fld("Audio sync", "aoff", '<div class="lp-ch"><button data-nudge="-0.1" data-t="aud">−0.1</button><button data-nudge="0" data-t="aud">Reset</button><button data-nudge="0.1" data-t="aud">+0.1</button></div>', ' class="lp-fld lp-async"') +
         '<p class="lp-note">The video stays in its original quality. Other audio tracks are streamed live from the PC. Nothing is saved, so they start right away.</p><button class="btn" data-dbg="1" style="margin-top:10px"><i class="bi bi-clipboard"></i> Copy diagnostics</button></div>';
     }
     pan.innerHTML = h;
-    if (mode === "subs") renderSubs(); else if (mode === "fit") renderFit(); else renderAud();
+    if (mode === "chap") { c.chapters(pan.querySelector(".lp-pan-b"), self.fresh); self.fresh = false; } else if (mode === "subs") renderSubs(); else if (mode === "fit") renderFit(); else renderAud();
     syncControls(); styleApply();
   }
   function openPanel(which) {
-    mode = which; self.open = true;
+    mode = which; self.open = true; self.fresh = true;
+    pan.classList.toggle("chap", which === "chap");
     build();
     pan.classList.add("open"); root.classList.add("pan");
     fitApply(true);
@@ -1704,7 +1709,8 @@ function lpTracks(c) {
   self.toggle = function (which) {
     if (which === "fit") { self.cycleFit(); return; }
     var b = which === "subs" ? btnS : btnA;
-    if (b.classList.contains("lp-trk-off")) return;
+    
+    if (which !== "chap" && b.classList.contains("lp-trk-off")) return;
     if (self.open && mode === which) closePanel(); else openPanel(which);
   };
   self.applyAudio = applyAudio;
@@ -1946,6 +1952,7 @@ function lpOpen(nm, body) {
     '<button class="lp-b lp-fsonly" data-a="fit" title="Aspect ratio (Z)"><i class="bi bi-aspect-ratio"></i></button>' +
     '<button class="lp-b lp-fsonly lp-trk-off" data-a="subs" title="Subtitles (C)"><i class="bi bi-badge-cc"></i></button>' +
     '<button class="lp-b lp-fsonly lp-trk-off" data-a="aud" title="Audio track"><i class="bi bi-soundwave"></i></button>' +
+    '<button class="lp-b lp-fsonly" data-a="chap" title="Chapters" aria-label="Chapters" hidden><i class="bi bi-collection-play"></i></button>' +
     '<button class="lp-b" data-a="fs" title="Fullscreen (F)"><i class="bi bi-fullscreen"></i></button>' +
     '</div></div></div>';
   body.appendChild(root);
@@ -2115,18 +2122,19 @@ function lpOpen(nm, body) {
       else localStorage.removeItem(key);
     } catch (e) { }
   }
-  var sk = bindSeek(seek, q(".lp-tip"), dur, function (t) { try { vid.currentTime = Math.max(0, Math.min(t, dur() - 0.1)); } catch (e) { } }, ui);
+  var sk = bindSeek(seek, q(".lp-tip"), dur, function (t) { seekTo(t); }, ui);
 
   function ui() {
     if (destroyed) return;
-    var d = dur(), t = sk.scrub ? sk.t : (vid.currentTime || 0);
+    var d = dur(), t = sk.scrub ? sk.t : now();
+    chMark(t);
+    chSplit();
     var rem = remain && d > 0;
     if (!morphing) cur_.textContent = rem ? "-" + lpFmt(Math.max(0, d - t)) : lpFmt(t);
     tot.textContent = d ? lpFmt(d) : "--:--";
     var mw = (tot.textContent.length + (rem ? 1 : 0)) + "ch";
     if (!morphing && cur_.style.minWidth !== mw) { cur_.style.minWidth = mw; fitRowSoon(); }
-    var pct = d ? Math.max(0, Math.min(100, t / d * 100)) : 0;
-    prog.style.width = pct + "%"; knob.style.left = pct + "%";
+    kick();
     var be = 0, b = vid.buffered, ct = vid.currentTime;
     for (var i = 0; i < b.length; i++) if (b.start(i) <= ct + 0.5 && b.end(i) >= ct) be = b.end(i);
     buf.style.width = (d ? Math.min(100, be / d * 100) : 0) + "%";
@@ -2156,13 +2164,20 @@ function lpOpen(nm, body) {
     flashT = setTimeout(function () { flashEl.classList.remove("keep"); void flashEl.offsetWidth; flashEl.classList.add("out"); }, 700);
   }
   var pokeAt = 0;
-  function ctlBusy() { return (vid.paused && !holdOn) || sk.scrub || (trk && trk.open) || err.classList.contains("show"); }
+  function ctlBusy() { return (vid.paused && !holdOn) || sk.scrub || seekOver || (trk && trk.open) || err.classList.contains("show"); }
   function poke() {
     viewer.classList.remove("idle");
     clearTimeout(idleT);
     pokeAt = Date.now();
-    if (!ctlBusy()) idleT = setTimeout(function () { viewer.classList.add("idle"); }, 3000);
+    if (!ctlBusy()) idleT = setTimeout(function () { if (!ctlBusy()) viewer.classList.add("idle"); }, 3000);
   }
+  var seekOver = false;
+  ["pointerdown", "pointermove", "pointerup", "pointerleave", "pointercancel"].forEach(function (ev) {
+    on(seek, ev, function (e) {
+      seekOver = ev === "pointerleave" || ev === "pointercancel" ? false : ev === "pointerup" ? e.pointerType === "mouse" : true;
+      poke();
+    });
+  });
   var idleW = setInterval(function () {
     if (!viewer.classList.contains("idle") && !ctlBusy() && Date.now() - pokeAt > 3500) viewer.classList.add("idle");
   }, 1000);
@@ -2176,11 +2191,135 @@ function lpOpen(nm, body) {
     if (vid.ended) { vid.currentTime = 0; play(); flash("bi-arrow-repeat", ""); return; }
     if (vid.paused) { play(); flash("bi-play-fill", ""); } else { vid.pause(); if (trk && trk.userPaused) trk.userPaused(); flash("bi-pause-fill", ""); }
   }
-  function seekTo(t) { var d = dur(); try { vid.currentTime = Math.max(0, d ? Math.min(t, d - 0.1) : t); } catch (e) { } ui(); }
+  var want = -1, wantT = 0, sentAt = 0, raf = 0;
+  function now() { return want >= 0 ? want : (vid.currentTime || 0); }
+  function seekTo(t) { var d = dur(); want = Math.max(0, d ? Math.min(t, d - 0.1) : t); flush(); ui(); }
+  function flush() {
+    clearTimeout(wantT);
+    if (destroyed || want < 0) return;
+    var wait = 400 - (Date.now() - sentAt);
+    if (vid.seeking && wait > 0) { wantT = setTimeout(flush, wait); return; }
+    var t = want; want = -1; sentAt = Date.now();
+    try { vid.currentTime = t; } catch (e) { }
+  }
+  on(vid, "seeked", flush);
+  var shown = -1, aim = 0, from = 0, t0 = 0;
+  function kick() { if (!raf && !destroyed) raf = requestAnimationFrame(frame); }
+  function frame(ts) {
+    raf = 0;
+    if (destroyed) return;
+    var d = dur(), t = sk.scrub ? sk.t : now();
+    if (shown < 0 || (sk.scrub && sk.moved)) { shown = t; t0 = 0; }
+    else {
+      if (d && Math.abs(t - aim) > Math.min(1, d * 0.001)) { from = shown; t0 = ts; }
+      var k = t0 ? Math.min(1, (ts - t0) / 450) : 1;
+      shown = k < 1 ? from + (t - from) * (1 - Math.pow(1 - k, 3)) : t;
+      if (k === 1) t0 = 0;
+    }
+    aim = t;
+    var p = (d ? Math.max(0, Math.min(100, shown / d * 100)) : 0) + "%";
+    prog.style.width = p; knob.style.left = p;
+    hotPaint();
+    if (!vid.paused || t0) kick();
+  }
+  on(vid, "playing", kick);
+
+  var chTop = 0, chaps = [], cur2 = -1, chip = document.createElement("button"), chList = document.createElement("div");
+  var chBtn = q('[data-a="chap"]');
+  chip.type = "button"; chip.className = "lp-chip"; chip.hidden = true;
+  chip.innerHTML = '<span></span><i class="bi bi-chevron-right"></i>';
+  var chName = chip.firstChild, hot = document.createElement("div"), hotI = -1;
+  hot.className = "lp-hot"; seek.insertBefore(hot, knob);
+  function hotPaint() {
+    var d = dur();
+    if (hotI < 0 || !d) return;
+    var a = chaps[hotI].t, b = hotI + 1 < chaps.length ? chaps[hotI + 1].t : d;
+    var p = Math.max(0, Math.min(100, ((shown < 0 ? now() : shown) - a) / (b - a) * 100)) + "%";
+    var l = hotI ? 1 : 0, r = hotI + 1 < chaps.length ? 1 : 0;
+    hot.style.left = "calc(" + a / d * 100 + "% + " + l + "px)";
+    hot.style.width = "calc(" + Math.max(0, b - a) / d * 100 + "% - " + (l + r) + "px)";
+    hot.style.background = "linear-gradient(90deg, var(--acc) " + p + ", #8c8c8c " + p + ")";
+  }
+  function hotAt(e) {
+    var d = dur();
+    if (!d || !chaps.length) return;
+    var r = seek.getBoundingClientRect(), t = Math.max(0, Math.min(1, (e.clientX - r.left) / (r.width || 1))) * d, i = 0;
+    while (i + 1 < chaps.length && chaps[i + 1].t <= t) i++;
+    hotI = i; hotPaint(); hot.classList.add("on");
+  }
+  function hotOff() { hot.classList.remove("on"); }
+  on(seek, "pointerdown", hotAt);
+  on(seek, "pointermove", hotAt);
+  on(seek, "pointerleave", hotOff);
+  on(seek, "pointercancel", hotOff);
+  on(seek, "pointerup", function (e) { if (e.pointerType !== "mouse") hotOff(); });
+  seek.parentNode.insertBefore(chip, seek);
+  var track = seek.querySelector(".lp-track"), cut = 0;
+  function chSplit() {
+    var d = dur();
+    if (!d || d === cut || !chaps.length) return;
+    cut = d;
+    var stops = ["#000 0"];
+    chaps.forEach(function (c) {
+      var x = c.t / d * 100;
+      if (x <= 0 || x >= 100) return;
+      var a = "calc(" + x + "% - 1.5px)", b = "calc(" + x + "% + 1.5px)";
+      stops.push("#000 " + a, "transparent " + a, "transparent " + b, "#000 " + b);
+    });
+    seek.classList.add("seg");
+    var mask = "linear-gradient(to right," + stops.join(",") + ",#000 100%)";
+    track.style.webkitMaskImage = mask; track.style.maskImage = mask;
+  }
+  chList.className = "lp-chlist";
+  on(chip, "click", function () { if (trk) trk.toggle("chap"); });
+  function chFollow() {
+    var row = chList.children[cur2], box = chList.parentNode;
+    if (!row || !box) return;
+    var a = row.getBoundingClientRect(), b = box.getBoundingClientRect();
+    box.scrollTop += a.top - b.top - (box.clientHeight - a.height) / 2;
+  }
+  function chLoad(queue) {
+    var item = queue.shift();
+    if (!item || destroyed) return;
+    var tries = 0;
+    item.img.onload = function () { item.box.appendChild(item.img); item.box.classList.add("ok"); chLoad(queue); };
+    item.img.onerror = function () { if (tries++ || destroyed) chLoad(queue); else setTimeout(function () { item.img.src = item.url + "&retry=1"; }, 1500); };
+    item.img.src = item.url;
+  }
+  function chMark(t) {
+    if (!chaps || !chaps.length) return;
+    var i = 0;
+    while (i + 1 < chaps.length && chaps[i + 1].t <= t + 0.25) i++;
+    if (i === cur2) return;
+    if (chList.children[cur2]) chList.children[cur2].removeAttribute("aria-current");
+    cur2 = i; chList.children[i].setAttribute("aria-current", "true");
+    chName.textContent = chaps[i].title; chip.title = chaps[i].title;
+  }
+  apiFetch(api("/api/thumb?chapters=1&path=" + encodeURIComponent(path)) + fvq(path))
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) {
+      if (destroyed || !d || !d.chapters || !d.chapters.length) return;
+      chaps = d.chapters;
+      var queue = [];
+      chaps.forEach(function (c) {
+        var row = document.createElement("button"), img = document.createElement("img"), txt = document.createElement("span"), time = document.createElement("small");
+        row.type = "button"; row.className = "lp-chrow";
+        var shot = document.createElement("i"); shot.className = "lp-shot";
+        img.alt = ""; queue.push({ img: img, box: shot, url: api("/api/thumb?at=" + c.t.toFixed(1) + "&path=" + encodeURIComponent(path)) + fvq(path) });
+        txt.textContent = c.title; time.textContent = lpFmt(c.t); txt.appendChild(time);
+        row.appendChild(shot); row.appendChild(txt);
+        on(row, "click", function () { seekTo(c.t); });
+        chList.appendChild(row);
+      });
+      chip.hidden = false; chBtn.hidden = false; fitRowSoon(); ui();
+      var at = Math.max(0, cur2);
+      var order = queue.slice(at).concat(queue.slice(0, at));
+      for (var n = 0; n < 3; n++) chLoad(order);
+    }).catch(function () { });
   function skip(sec) {
     var dir = sec < 0 ? -1 : 1, live = !!skipT;
-    if (!live || dir !== skipDir) { skipAcc = 0; skipTo = vid.currentTime || 0; }
-    skipDir = dir; skipAcc += sec; skipTo += sec;
+    if (!live || dir !== skipDir) { skipAcc = 0; skipTo = now(); }
+    skipDir = dir; skipAcc += sec; skipTo = Math.max(0, Math.min(skipTo + sec, dur() || Infinity));
     seekTo(skipTo);
     clearTimeout(skipT); skipT = setTimeout(function () { skipT = 0; skipAcc = 0; skipDir = 0; }, 900);
     flashKeep(dir < 0 ? "bi-arrow-counterclockwise" : "bi-arrow-clockwise", (skipAcc > 0 ? "+" : "") + skipAcc + "s");
@@ -2291,7 +2430,7 @@ function lpOpen(nm, body) {
     else if (a === "mute") vol.press();
     else if (a === "speed") cycleSpeed();
     else if (a === "fs") vwToggleFs(vid);
-    else if (a === "subs" || a === "aud" || a === "fit") { if (trk) trk.toggle(a); }
+    else if (a === "subs" || a === "aud" || a === "fit" || a === "chap") { if (trk) trk.toggle(a); }
     b.blur(); poke();
   });
   var timeEl = q(".lp-time");
@@ -2329,7 +2468,7 @@ function lpOpen(nm, body) {
   on(volEl, "input", function () { setVol(parseFloat(volEl.value)); vol.keep(); });
 
   on(root, "click", function (e) {
-    if (e.__lpPan || e.target.closest(".lp-ctl, .lp-err, .lp-pan, .lp-pop")) return;
+    if (e.__lpPan || e.target.closest(".lp-ctl, .lp-err, .lp-pan, .lp-pop, .lp-chbox")) return;
     if (dead || gid("vbody").classList.contains("loading")) return;
     if (trk && trk.open) { trk.close(); return; }
     var now = Date.now(), dbl = now - lastClick < 300;
@@ -2405,7 +2544,11 @@ function lpOpen(nm, body) {
     resumeAt = parseFloat(localStorage.getItem("leo_pos:" + path)) || 0;
   } catch (e) { }
   icons(); ui(); poke();
-  trk = lpTracks({ audioFailure: lpFail, root: root, vid: vid, path: path, on: on, poke: poke, flash: flash, hold: hold, holding: function () { return holdOn; }, fit: fitRowSoon, uiMuted: function () { return uiMuted; }, muted: isMuted });
+  trk = lpTracks({ audioFailure: lpFail, root: root, vid: vid, path: path, on: on, poke: poke, flash: flash, hold: hold, holding: function () { return holdOn; }, fit: fitRowSoon, uiMuted: function () { return uiMuted; }, muted: isMuted, chapters: function (box, fresh) {
+    box.appendChild(chList);
+    box.onscroll = function () { chTop = box.scrollTop; };
+    requestAnimationFrame(function () { if (fresh) chFollow(); else box.scrollTop = chTop; });
+  } });
   showSpin();
   vid.src = api("/api/view?path=" + encodeURIComponent(path) + fvq(path) + leoAnalyzer.mediaQuery(path));
   var startedOnce = false, startGate = 0;
@@ -5271,6 +5414,21 @@ function apOpen(nm, body) {
     }
   }
   v.addEventListener("scroll", pin, true);
+  function unstick() {
+    [].forEach.call(document.querySelectorAll(".is-pressed"), function (n) { n.classList.remove("is-pressed"); });
+  }
+  document.addEventListener("visibilitychange", unstick);
+  window.addEventListener("pagehide", unstick);
+  ["pointerup", "pointercancel", "touchcancel"].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      if (e.pointerType === "mouse") return;
+      setTimeout(function () {
+        var a = document.activeElement;
+        if (a && a.tagName === "BUTTON") a.blur();
+        unstick();
+      }, 200);
+    }, true);
+  });
 })();
 
 (function () {

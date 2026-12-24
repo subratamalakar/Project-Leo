@@ -12,7 +12,7 @@ CACHE_DIR = os.path.join(CACHE_ROOT, "media")
 TMP_DIR = os.path.join(CACHE_ROOT, "tmp")
 _SOURCE_INDEX = os.path.join(CACHE_DIR, ".source-index.json")
 _SOURCE_INDEX_TMP = _SOURCE_INDEX + ".tmp"
-_MEDIA_KINDS = frozenset(("thumb", "vthumb", "prev", "cov", "covfull", "sub"))
+_MEDIA_KINDS = frozenset(("thumb", "vthumb", "prev", "cov", "covfull", "sub", "vframe"))
 _MEDIA_DATA_KINDS = _MEDIA_KINDS
 _CACHE_OWNER = None
 _HOUSEKEEPING = set()
@@ -5231,38 +5231,55 @@ def video_info(full):
     return out if (out["width"] or out["bitrate_total"]) else {}
 
 
-def video_thumb(full, size=320):
+def video_chapters(full):
+    exe = _ffprobe_exe()
+    if not exe:
+        return []
+    try:
+        r = subprocess.run([exe, "-v", "error", *_FF_INPUT, "-print_format", "json", "-show_chapters", "-i", full],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, **_hide_kw())
+        rows = json.loads(r.stdout.decode("utf-8", "replace")).get("chapters", [])
+        return [{"t": max(0.0, float(c["start_time"])), "title": str((c.get("tags") or {}).get("title") or f"Chapter {i}")[:200]}
+                for i, c in enumerate(rows[:300], 1)]
+    except Exception:
+        return []
+
+
+def video_thumb(full, size=320, at=None):
     exe = _ffmpeg_exe()
     if not exe:
         raise FileNotFoundError("ffmpeg not found")
     st = os.stat(full)
-    key = f"{_source_key(full, st)}|v{size}"
+    key = f"{_source_key(full, st)}|v{size}" + ("" if at is None else f"|{at:.1f}|f3")
+    kind = "vthumb" if at is None else "vframe"
     source = _cache_owner(full, st)
     sources = (source,) if source else ()
-    data = cache_read("vthumb", key, sources)
+    data = cache_read(kind, key, sources)
     if data:
         return data
     if _V_FAIL.get(key, 0) > time.time():
         raise RuntimeError("no frame")
     with _VHEAVY:
-        data = cache_read("vthumb", key, sources)
+        data = cache_read(kind, key, sources)
         if data:
             return data
         kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
-        for ss in ("1", "0"):
-            cmd = [exe, "-v", "error", "-nostdin", "-ss", ss, *_FF_INPUT, "-i", full, "-frames:v", "1", "-an", "-sn",
+        for ss in (("1", "0") if at is None else (f"{at + 3:.2f}", f"{at + 15:.2f}", f"{at + 40:.2f}", f"{at:.2f}")):
+            cmd = [exe, "-v", "error", "-nostdin", *(() if at is None else ("-skip_frame", "nokey")), "-ss", ss, *_FF_INPUT, "-i", full, "-frames:v", "1", "-an", "-sn",
                    "-vf", f"scale='min({size},iw)':-2", "-q:v", "5", "-f", "image2pipe", "-vcodec", "mjpeg", "-"]
             try:
                 r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, **kw)
             except Exception:
                 continue
             if r.returncode == 0 and r.stdout[:2] == b"\xff\xd8" and len(r.stdout) > 200:
-                data = r.stdout
-                break
+                if not data or len(r.stdout) > len(data):
+                    data = r.stdout
+                if at is None or len(data) > 3000:
+                    break
         if not data:
             _V_FAIL[key] = time.time() + 120
             raise RuntimeError("no frame")
-    cache_write("vthumb", key, data, sources)
+    cache_write(kind, key, data, sources)
     return data
 
 _MI_CACHE = {}
@@ -8607,8 +8624,14 @@ class LeoHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Not found"}, 404); return
             ext = full.rsplit(".", 1)[-1].lower()
             if ext in _VID_THUMB_EXTS:
+                q = parse_qs(parsed.query)
+                if "chapters" in q:
+                    self.send_json({"chapters": video_chapters(full)}); return
                 try:
-                    body = video_thumb(full)
+                    at = float(q["at"][0]) if "at" in q else None
+                    if at is not None and not 0 <= at < 1e6:
+                        at = None
+                    body = video_thumb(full, at=at)
                 except FileNotFoundError:
                     self.send_json({"error": "ffmpeg not installed"}, 501); return
                 except Exception as e:
