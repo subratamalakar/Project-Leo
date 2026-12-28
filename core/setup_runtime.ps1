@@ -60,7 +60,7 @@ function Invoke-LeoRuntimeSetup {
     $PillowMajor = 12
     $PillowSpec = 'Pillow>=12,<13'
     $FfmpegMin = 5
-    $LeoVersion = '3.0'
+    $LeoVersion = '3.5'
 
     $Core = $PSScriptRoot
     $RT = Join-Path $Core 'runtime'
