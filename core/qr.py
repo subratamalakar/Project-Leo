@@ -1,12 +1,26 @@
 _ECC_M = {
-    1: (10, [(1, 16)]),  2: (16, [(1, 28)]),  3: (26, [(1, 44)]),
-    4: (18, [(2, 32)]),  5: (24, [(2, 43)]),  6: (16, [(4, 27)]),
-    7: (18, [(4, 31)]),  8: (22, [(2, 38), (2, 39)]),
-    9: (22, [(3, 36), (2, 37)]), 10: (26, [(4, 43), (1, 44)]),
+    1: (10, [(1, 16)]),
+    2: (16, [(1, 28)]),
+    3: (26, [(1, 44)]),
+    4: (18, [(2, 32)]),
+    5: (24, [(2, 43)]),
+    6: (16, [(4, 27)]),
+    7: (18, [(4, 31)]),
+    8: (22, [(2, 38), (2, 39)]),
+    9: (22, [(3, 36), (2, 37)]),
+    10: (26, [(4, 43), (1, 44)]),
 }
 _ALIGN = {
-    1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34],
-    7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50],
+    1: [],
+    2: [6, 18],
+    3: [6, 22],
+    4: [6, 26],
+    5: [6, 30],
+    6: [6, 34],
+    7: [6, 22, 38],
+    8: [6, 24, 42],
+    9: [6, 26, 46],
+    10: [6, 28, 50],
 }
 
 _EXP = [0] * 512
@@ -76,12 +90,12 @@ def _codewords(data, ver):
     while len(bits) < cap:
         put((0xEC, 0x11)[i & 1], 8)
         i += 1
-    cw = [int("".join(map(str, bits[k:k + 8])), 2) for k in range(0, len(bits), 8)]
+    cw = [int("".join(map(str, bits[k : k + 8])), 2) for k in range(0, len(bits), 8)]
 
     blocks, pos = [], 0
     for n, d in groups:
         for _ in range(n):
-            blk = cw[pos:pos + d]
+            blk = cw[pos : pos + d]
             pos += d
             blocks.append((blk, _rs_remainder(blk, ecc_len)))
     out = []
@@ -118,14 +132,25 @@ class _Matrix:
                 for dx in range(-1, 8):
                     x, y = cx + dx, cy + dy
                     if 0 <= x < s and 0 <= y < s:
-                        ring = 0 <= dx <= 6 and 0 <= dy <= 6 and (
-                            dx in (0, 6) or dy in (0, 6) or (2 <= dx <= 4 and 2 <= dy <= 4))
+                        ring = (
+                            0 <= dx <= 6
+                            and 0 <= dy <= 6
+                            and (
+                                dx in (0, 6)
+                                or dy in (0, 6)
+                                or (2 <= dx <= 4 and 2 <= dy <= 4)
+                            )
+                        )
                         self._set(x, y, ring)
         pos = _ALIGN[self.ver]
         last = len(pos) - 1
         for i, cy in enumerate(pos):
             for j, cx in enumerate(pos):
-                if (i == 0 and j == 0) or (i == 0 and j == last) or (i == last and j == 0):
+                if (
+                    (i == 0 and j == 0)
+                    or (i == 0 and j == last)
+                    or (i == last and j == 0)
+                ):
                     continue
                 for dy in range(-2, 3):
                     for dx in range(-2, 3):
@@ -259,12 +284,15 @@ def qr_terminal(text, border=3, indent="  "):
         for x in range(size):
             top, bot = light(x, y), light(x, y + 1)
             row.append("█" if top and bot else "▀" if top else "▄" if bot else " ")
-        lines.append(indent + "\033[38;2;255;255;255;48;2;0;0;0m" + "".join(row) + "\033[0m")
+        lines.append(
+            indent + "\033[38;2;255;255;255;48;2;0;0;0m" + "".join(row) + "\033[0m"
+        )
     return lines
 
 
 def _demo_url():
     import socket
+
     sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sk.connect(("8.8.8.8", 80))
@@ -278,5 +306,6 @@ def _demo_url():
 
 if __name__ == "__main__":
     import sys
+
     for ln in qr_terminal(sys.argv[1] if len(sys.argv) > 1 else _demo_url()):
         print(ln)

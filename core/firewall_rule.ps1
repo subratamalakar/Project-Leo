@@ -5,7 +5,7 @@ $asked = $false
 try {
     $exe = [IO.Path]::GetFullPath($Exe)
 
-    $sha  = [Security.Cryptography.SHA1]::Create()
+    $sha = [Security.Cryptography.SHA1]::Create()
     $hash = (($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($exe.ToLower())) | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 8)
     $name = "Project Leo [$hash]"
 
@@ -35,7 +35,8 @@ try {
         if ([LeoFw.Con]::GetConsoleMode($h, [ref]$m)) {
             if ([LeoFw.Con]::SetConsoleMode($h, [uint32]($m -bor 4))) { $VT = $true }
         }
-    } catch {}
+    }
+    catch {}
 
     $ESC = [char]27
     function Rgb($r, $g, $b) { if ($VT) { "${ESC}[38;2;${r};${g};${b}m" } else { '' } }
@@ -53,7 +54,7 @@ try {
     $CRS = [string][char]0x2717
     $DOT = [string][char]0x00B7
     $ARR = [string][char]0x203A
-    $HR  = [string][char]0x2500
+    $HR = [string][char]0x2500
 
     try { $W = [Math]::Max(56, [Math]::Min(75, $Host.UI.RawUI.WindowSize.Width - 4)) } catch { $W = 70 }
     $Rule = "  $LNE" + ($HR * $W) + $RST
@@ -83,7 +84,8 @@ try {
         P "  ${MUT}Old location  $RST${TXT}$prev$RST"
         P "  ${MUT}New location  $RST${TXT}$exe$RST"
         P "  ${MUT}(You only see this again if you move Leo. The old rule is harmless.)$RST"
-    } elseif ($prev) {
+    }
+    elseif ($prev) {
         Title 'Why is this showing again?'
         P "  ${GLD}The permission you gave before is no longer in Windows Firewall.$RST"
         P "  ${TXT}Please allow it once more. Common reasons it can disappear:$RST"
@@ -160,11 +162,13 @@ try {
     try {
         if ($isAdmin) {
             powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $enc | Out-Null
-        } else {
-            $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru `
-                 -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc
         }
-    } catch {
+        else {
+            $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru `
+                -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc
+        }
+    }
+    catch {
         Refuse 'Windows permission was not given.'
     }
 
