@@ -4557,6 +4557,7 @@ def _prop_item(rel, full, media=False, *, st=None):
                 "ico",
                 "jfif",
             )
+            and media
             and st.st_size < 300 * 1024 * 1024
         ):
             try:
@@ -4580,7 +4581,7 @@ def _prop_item(rel, full, media=False, *, st=None):
                     it["audio"] = ai
             except Exception:
                 pass
-        if "." + ext in _MUSIC_EXTS:
+        if media and "." + ext in _MUSIC_EXTS:
             try:
                 m = audio_meta(full) or {}
                 tg = {
@@ -12161,7 +12162,7 @@ class LeoHandler(BaseHTTPRequestHandler):
             try:
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(
-                    self.rfile.read(min(n, 1 << 20)).decode("utf-8") or "{}"
+                    self.rfile.read(min(n, 8 << 20)).decode("utf-8") or "{}"
                 )
             except Exception:
                 self.send_json({"error": "bad request"}, 400)
@@ -12173,7 +12174,7 @@ class LeoHandler(BaseHTTPRequestHandler):
             try:
                 self.send_json(
                     props_start(
-                        [str(x) for x in (body.get("items") or [])][:500], context
+                        [str(x) for x in (body.get("items") or [])][:50000], context
                     )
                 )
             except Exception as e:

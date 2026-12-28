@@ -583,6 +583,7 @@ _LRC_STAMP = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 _LRC_INLINE = re.compile(r"\[(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)\]")
 _WORD_TAG = re.compile(r"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>")
 _LRC_META = re.compile(r"^\[([A-Za-z#]+):([^\]]*)\]\s*$")
+_X_LINE = re.compile(r"^\[x-([A-Za-z-]+):(\d+):(.*)\]$")
 _VOICE = re.compile(r"^\s*(v\d{1,2}|bg|b)\s*:\s*", re.I)
 _MAX_LINES = 3000
 
@@ -636,8 +637,14 @@ def _split_line(rest, stamp, offset, single):
 
 def _parse_text_lyrics(text):
     rows, plain, offset = [], [], 0
+    roman = {}
     for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         line = raw.strip()
+        x = _X_LINE.match(line)
+        if x:
+            if x.group(1).lower().startswith("romanized"):
+                roman[int(x.group(2))] = _tidy(x.group(3))
+            continue
         meta = _LRC_META.match(line)
         if meta:
             if meta.group(1).lower() == "offset":
@@ -670,6 +677,11 @@ def _parse_text_lyrics(text):
                 extra["b"] = 1
             rows.append((max(0, ms - offset), body, extra))
     filled = sum(1 for r in plain if r)
+    if roman and not filled:
+        rows = [(max(0, ms - offset), tx, {}) for ms, tx in sorted(roman.items())]
+        if len(rows) >= 2:
+            return True, rows
+        return False, [r[1] for r in rows]
     if len(rows) >= 2 and len({r[0] for r in rows}) >= 2 and len(rows) >= filled * 0.5:
         rows.sort(key=lambda r: r[0])
         voices = {r[2].get("v") for r in rows if r[2].get("v")}

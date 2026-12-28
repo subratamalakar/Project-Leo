@@ -1918,22 +1918,28 @@ function updateSelBtn() {
   if (selMode) b.classList.add("active-sel");
   else b.classList.remove("active-sel");
 }
-function selectAll() {
-  var allPaths = all.map(function (item) {
+function shownPaths() {
+  return sortedView(all).map(function (item) {
     return cur ? cur + "/" + item.name : item.name;
   });
-  var allSel = allPaths.every(function (fp) {
-    return selected.has(fp);
-  });
-  if (allSel) {
-    allPaths.forEach(function (fp) {
-      selected.delete(fp);
-    });
-  } else {
-    allPaths.forEach(function (fp) {
+}
+function onlyShownSelected(paths) {
+  return (
+    paths.length > 0 &&
+    selected.size === paths.length &&
+    paths.every(function (fp) {
+      return selected.has(fp);
+    })
+  );
+}
+function selectAll() {
+  var paths = shownPaths();
+  var same = onlyShownSelected(paths);
+  selected.clear();
+  if (!same)
+    paths.forEach(function (fp) {
       selected.add(fp);
     });
-  }
   updateSelbar();
   render(all);
 }
@@ -1948,11 +1954,7 @@ function updateSelbar() {
   var n = selected.size;
   document.getElementById("sel-count").textContent = n;
   document.getElementById("selbar").classList.toggle("show", selMode || n > 0);
-  var allOn =
-    all.length > 0 &&
-    all.every(function (item) {
-      return selected.has(cur ? cur + "/" + item.name : item.name);
-    });
+  var allOn = n > 0 && onlyShownSelected(shownPaths());
   var sa = document.getElementById("sel-all-btn");
   if (sa) sa.classList.toggle("on", allOn);
 }
@@ -2080,6 +2082,7 @@ function filter() {
   clearTimeout(_filterT);
   _filterT = setTimeout(function () {
     render(all);
+    updateSelbar();
   }, 140);
 }
 function clearSearch() {
@@ -2089,6 +2092,7 @@ function clearSearch() {
   syncSq();
   clearTimeout(_filterT);
   render(all);
+  updateSelbar();
   if (
     window.matchMedia &&
     matchMedia("(hover: hover) and (pointer: fine)").matches
